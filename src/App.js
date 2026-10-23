@@ -87,6 +87,7 @@ function getFeries(y) {
     [fmt(new Date(y,11,25))]:"Noël",
   };
 }
+function feriesAutour(y){ return {...getFeries(y-1),...getFeries(y),...getFeries(y+1)}; }
 
 function hRef(sal, dateStr) {
   const isCadre = sal?.coef==="Cadre" || sal?.hJour===7;
@@ -98,6 +99,38 @@ function hRef(sal, dateStr) {
 function hStd(dateStr) {
   const dow = new Date(dateStr).getDay();
   return dow===5 ? H_VEN : H_NORM;
+}
+
+// ─── Embauche ─────────────────────────────────────────────────────────────────
+// Le salarié est-il en poste pendant la semaine qui commence le lundi lundiStr ?
+// (sans date d'embauche renseignée : toujours oui)
+function salActifSemaine(s, lundiStr){
+  if(!s?.dateEmbauche) return true;
+  const ven = fmtDate(addDays(new Date(lundiStr+"T12:00:00"),4));
+  return s.dateEmbauche <= ven;
+}
+// Le salarié est-il en poste pendant le mois ?
+function salActifMois(s, moisIdx, annee){
+  if(!s?.dateEmbauche) return true;
+  const fin = fmtDate(new Date(annee, moisIdx, 0));
+  return s.dateEmbauche <= fin;
+}
+// Jours (lundi → vendredi) d'un salarié pour une semaine.
+// Les jours avant la date d'embauche sont marqués "horsContrat" (0 h, pas d'absence).
+function creerJours(s, lundi, feries){
+  return JOURS.map((_,i)=>{
+    const ds=fmtDate(addDays(lundi,i));
+    const ferie=feries[ds]||null;
+    const base={idx:i,dateStr:ds,ferie,chantier:"",zone:null,zoneForce:null,vehEnt:false};
+    if(s.dateEmbauche && ds<s.dateEmbauche){
+      return {...base, heures:"0", valide:true, absHeures:"", motifAbs:"", presaisie:false, horsContrat:true};
+    }
+    const hr=hRef(s, ds);
+    if(ferie){
+      return {...base, heures:"0", valide:true, absHeures:String(hr), motifAbs:"Jour férié", presaisie:false};
+    }
+    return {...base, heures:String(hr), valide:false, absHeures:"", motifAbs:"", presaisie:true};
+  });
 }
 
 // Calcul HS semaine
@@ -269,7 +302,7 @@ async function genererExcel(moisIdx, annee, semaines, salaries, chantiers, extra
   // ── Données salariés
   let dataRow = 5; // index 0-based dans aoa
 
-  salaries.forEach(sal=>{
+  salaries.filter(s=>salActifMois(s,moisIdx,annee)).forEach(sal=>{
     const c  = calcMois(semMois, sal.id, moisIdx, annee, salaries);
     const ex = extras[sal.id]||{};
     const tauxH = (ex.tauxH!==undefined&&ex.tauxH!=='') ? ex.tauxH : sal.tauxH;
@@ -437,43 +470,60 @@ export default function App() {
   );
   const semaine = semaines.find(s=>s.id===semId);
   const sal     = salaries.find(s=>s.id===salId);
+  // Salariés présents sur la semaine sélectionnée
+  const salSem  = semaine ? salaries.filter(s=>semaine.saisies?.[s.id]) : salaries;
+  const idxSal  = salSem.findIndex(s=>s.id===salId);
+  // Salariés en poste sur le mois affiché (récap)
+  const salMois = salaries.filter(s=>salActifMois(s,mois,annee));
 
   function ajouterSemaine(){
     if(semaines.find(s=>s.numSem===newSem.num&&s.annee===newSem.annee)){
       toast_("Semaine déjà existante",false); return;
     }
     const lundi=isoWeekToMonday(newSem.annee,newSem.num);
-    const feries={...getFeries(newSem.annee-1),...getFeries(newSem.annee),...getFeries(newSem.annee+1)};
-    // Générer les jours de base (sans heures — dépend du salarié)
-    const joursBase=JOURS.map((_,i)=>{
-      const d=addDays(lundi,i);
-      const ds=fmtDate(d);
-      const ferie=feries[ds];
-      const hRef=hStd(ds);
-      return {idx:i,dateStr:ds,ferie:ferie||null,
-              absHeures:ferie?String(hRef):"",motifAbs:ferie?"Jour férié":"",
-              chantier:"",zone:null,zoneForce:null,vehEnt:false,valide:false};
-    });
+    const lundiStr=fmtDate(lundi);
+    const feries=feriesAutour(newSem.annee);
     const moisSem = addDays(lundi,2).getMonth()+1;
-    const anneeSem = addDays(lundi,2).getFullYear();
     const sem={
       id:`${newSem.annee}-S${newSem.num}`,
       numSem:newSem.num, annee:newSem.annee,
-      mois:moisSem, lundi:fmtDate(lundi),
-      saisies: Object.fromEntries(salaries.map(s=>{
-        const jours=joursBase.map(j=>{
-          const hr = hRef(s, j.dateStr);
-          if(j.ferie){
-            return {...j, heures:"0", valide:true, absHeures:String(hr), motifAbs:"Jour férié", presaisie:false};
-          }
-          return {...j, heures:String(hr), valide:false, absHeures:"", motifAbs:"", presaisie:true};
-        });
-        return [s.id, {jours, absences:[], primes:[]}];
-      }))
+      mois:moisSem, lundi:lundiStr,
+      // Seulement les salariés déjà embauchés cette semaine
+      saisies: Object.fromEntries(
+        salaries.filter(s=>salActifSemaine(s,lundiStr))
+                .map(s=>[s.id, {jours:creerJours(s,lundi,feries), absences:[], primes:[]}])
+      )
     };
     setSemaines(p=>[...p,sem].sort((a,b)=>a.annee!==b.annee?a.annee-b.annee:a.numSem-b.numSem));
     setSemId(sem.id);
     toast_(`Semaine ${newSem.num} ajoutée ✓`);
+  }
+
+  // Ajoute (ou met à jour) un salarié dans toutes les semaines existantes
+  // à partir de sa date d'embauche. Ne touche pas aux jours déjà saisis
+  // après l'embauche.
+  function rattacherSalarie(s){
+    setSemaines(p=>p.map(sem=>{
+      const actif=salActifSemaine(s,sem.lundi);
+      const existe=sem.saisies?.[s.id];
+      if(!actif){
+        if(!existe) return sem;
+        const saisies={...sem.saisies}; delete saisies[s.id];
+        return {...sem,saisies};
+      }
+      const lundi=new Date(sem.lundi+"T12:00:00");
+      const neufs=creerJours(s,lundi,feriesAutour(sem.annee));
+      if(!existe){
+        return {...sem,saisies:{...sem.saisies,[s.id]:{jours:neufs,absences:[],primes:[]}}};
+      }
+      const jours=(existe.jours||[]).map((j,i)=>{
+        const n=neufs[i]; if(!n) return j;
+        if(n.horsContrat) return {...j,...n};   // avant embauche
+        if(j.horsContrat) return n;            // date d'embauche avancée
+        return j;                              // saisie existante conservée
+      });
+      return {...sem,saisies:{...sem.saisies,[s.id]:{...existe,jours}}};
+    }));
   }
 
   // ─── Mise à jour saisie ───────────────────────────────────────────────────
@@ -500,6 +550,7 @@ export default function App() {
     const jour=saisie?.jours[jourIdx];
     const salaire=salaries.find(s=>s.id===salId);
     if(!jour||!salaire)return;
+    if(jour.horsContrat)return;
 
     const h=parseFloat(jour.heures)||0;
     const ref=hRef(salaire, jour.dateStr);
@@ -691,7 +742,7 @@ export default function App() {
               <div style={CSS.col2Title}>Salariés</div>
               <div style={CSS.salList}>
                 {!semaine&&<div style={{fontSize:10,color:"#bbb",padding:10}}>Sélectionnez une semaine</div>}
-                {semaine&&salaries.map(s=>{
+                {semaine&&salSem.map(s=>{
                   const sai=semaine.saisies[s.id];
                   const done=sai?.jours.every(j=>j.valide||!!j.ferie);
                   return(
@@ -725,7 +776,7 @@ export default function App() {
 
                         {/* Bouton 35h : remplit et valide toute la semaine */}
                         {(()=>{
-                          const toutValide=saisieAct.jours.filter(j=>!j.ferie).every(j=>j.valide);
+                          const toutValide=saisieAct.jours.filter(j=>!j.ferie&&!j.horsContrat).every(j=>j.valide);
                           return(
                             <button
                               title={toutValide?"Semaine validée à 35h":"Valider semaine complète 35h"}
@@ -736,7 +787,7 @@ export default function App() {
                                 setSemaines(p=>p.map(s=>{
                                   if(s.id!==semId)return s;
                                   const jours=s.saisies[salId].jours.map(j=>{
-                                    if(j.ferie)return j;
+                                    if(j.ferie||j.horsContrat)return j;
                                     const hRefJ=hRef(sal,j.dateStr);
                                     return{...j,heures:String(hRefJ),valide:true,presaisie:false,absHeures:"",motifAbs:""};
                                   });
@@ -776,11 +827,11 @@ export default function App() {
                             setSemaines(p=>p.map(s=>{
                               if(s.id!==semId)return s;
                               const jours=s.saisies[salId].jours.map(j=>{
-                                if(j.ferie)return j;
+                                if(j.ferie||j.horsContrat)return j;
                                 const hRefJ=hRef(sal,j.dateStr);
                                 return{...j,heures:"0",absHeures:String(hRefJ),motifAbs:motif,valide:true};
                               });
-                              const totalAbs=jours.filter(j=>!j.ferie).reduce((acc,j)=>acc+(parseFloat(j.absHeures)||0),0);
+                              const totalAbs=jours.filter(j=>!j.ferie&&!j.horsContrat).reduce((acc,j)=>acc+(parseFloat(j.absHeures)||0),0);
                               const absences=[{heures:totalAbs,motif,dateStr:jours[0]?.dateStr,id:Date.now().toString()}];
                               return{...s,saisies:{...s.saisies,[salId]:{...s.saisies[salId],jours,absences}}};
                             }));
@@ -824,6 +875,18 @@ export default function App() {
                     </thead>
                     <tbody>
                       {saisieAct.jours.map((j,i)=>{
+                        if(j.horsContrat){
+                          return(
+                            <tr key={i} style={{background:"#f3f3f3"}}>
+                              <td style={CSS.jtd}>
+                                <div style={{fontWeight:600,fontSize:11,color:"#aaa"}}>{fmtJour(new Date(j.dateStr))}</div>
+                              </td>
+                              <td colSpan={5} style={{...CSS.jtd,fontSize:10,color:"#aaa",fontStyle:"italic"}}>
+                                Pas encore embauché{sal.dateEmbauche?` (embauche le ${fmtDateFR(sal.dateEmbauche)})`:""}
+                              </td>
+                            </tr>
+                          );
+                        }
                         const hRefJ=hRef(sal,j.dateStr);
                         const estPresaisie = !j.valide && !j.ferie;
                         const estAbsent    = j.valide && parseFloat(j.heures) < hRefJ && !j.ferie && j.chantier!=="CFA";
@@ -893,7 +956,7 @@ export default function App() {
                                     setSemaines(p=>p.map(s=>{
                                       if(s.id!==semId)return s;
                                       const jours=s.saisies[salId].jours.map((jj,ii)=>{
-                                        if(ii<i||jj.ferie)return jj;
+                                        if(ii<i||jj.ferie||jj.horsContrat)return jj;
                                         return{...jj,chantier:v,zone:jj.zoneForce||z};
                                       });
                                       return{...s,saisies:{...s.saisies,[salId]:{...s.saisies[salId],jours}}};
@@ -1003,16 +1066,16 @@ export default function App() {
 
                   {/* Navigation salariés — salarié suivant visible en bas */}
                   <div style={CSS.navSal}>
-                    {salaries.findIndex(s=>s.id===salId)>0&&(
-                      <button style={CSS.btnSec} onClick={()=>setSalId(salaries[salaries.findIndex(s=>s.id===salId)-1].id)}>
-                        ← {salaries[salaries.findIndex(s=>s.id===salId)-1].nom}
+                    {idxSal>0&&(
+                      <button style={CSS.btnSec} onClick={()=>setSalId(salSem[idxSal-1].id)}>
+                        ← {salSem[idxSal-1].nom}
                       </button>
                     )}
-                    {salaries.findIndex(s=>s.id===salId)<salaries.length-1?(
+                    {idxSal>=0&&idxSal<salSem.length-1?(
                       <button style={{...CSS.btnPrimary,display:"flex",alignItems:"center",gap:6}}
-                        onClick={()=>setSalId(salaries[salaries.findIndex(s=>s.id===salId)+1].id)}>
+                        onClick={()=>setSalId(salSem[idxSal+1].id)}>
                         <span style={{fontSize:10,opacity:.7}}>Suivant →</span>
-                        <span style={{fontWeight:700}}>{salaries[salaries.findIndex(s=>s.id===salId)+1].nom}</span>
+                        <span style={{fontWeight:700}}>{salSem[idxSal+1].nom}</span>
                       </button>
                     ):<div style={{fontSize:11,color:"#27ae60",fontWeight:700,padding:"5px 10px",background:"#f0fff4",borderRadius:7}}>✓ Tous les salariés saisis</div>}
                   </div>
@@ -1082,7 +1145,7 @@ export default function App() {
                   </tr>
                 </thead>
                 <tbody>
-                  {salaries.map((s,i)=>{
+                  {salMois.map((s,i)=>{
                     const c=calcMois(semMois,s.id,mois,annee,salaries);
                     const ex=extras[s.id]||{};
                     const tauxH=(ex.tauxH!==undefined&&ex.tauxH!=='')?ex.tauxH:s.tauxH;
@@ -1190,6 +1253,7 @@ export default function App() {
                 <th style={{...CSS.rth,textAlign:"left"}}>Nom</th>
                 <th style={CSS.rth}>Contrat</th>
                 <th style={CSS.rth}>Coef.</th>
+                <th style={CSS.rth}>Embauche</th>
                 <th style={CSS.rth}>Taux H</th>
                 <th style={CSS.rth}>H mensuel</th>
                 <th style={CSS.rth}>Abatt.</th>
@@ -1201,6 +1265,15 @@ export default function App() {
                     <td style={{padding:"8px 14px",fontWeight:600}}>{s.nom}</td>
                     <td style={CSS.rtd}>{s.contrat}</td>
                     <td style={CSS.rtd}>{s.coef}</td>
+                    <td style={CSS.rtd}>
+                      <input type="date" style={{...CSS.input,width:125}} value={s.dateEmbauche||""}
+                        title="Le salarié est ajouté à toutes les semaines à partir de cette date"
+                        onChange={e=>{
+                          const maj={...s,dateEmbauche:e.target.value||undefined};
+                          setSalaries(p=>p.map(x=>x.id===s.id?maj:x));
+                          rattacherSalarie(maj);
+                        }}/>
+                    </td>
                     <td style={CSS.rtd}>
                       <input type="number" style={{...CSS.input,width:80}} value={s.tauxH||""}
                         onChange={e=>setSalaries(p=>p.map(x=>x.id===s.id?{...x,tauxH:parseFloat(e.target.value)||null}:x))}/>
@@ -1222,7 +1295,12 @@ export default function App() {
             </table>
             <div style={{marginTop:14}}>
               <div style={CSS.secTitle}>Ajouter un salarié</div>
-              <AjoutSalarié onAdd={s=>setSalaries(p=>[...p,{...s,id:Date.now()}])} />
+              <AjoutSalarié onAdd={s=>{
+                const nouveau={...s,id:Date.now(),hMensuel:151.67};
+                setSalaries(p=>[...p,nouveau]);
+                rattacherSalarie(nouveau);
+                toast_(`${nouveau.nom} ajouté à partir du ${fmtDateFR(nouveau.dateEmbauche)} ✓`);
+              }} />
             </div>
           </div>
         </div>
@@ -1305,10 +1383,11 @@ function ModalAbsence({manquant,dateStr,onConfirm,onCancel}){
   );
 }
 function AjoutSalarié({onAdd}){
-  const [s,setS]=useState({nom:"",contrat:"CDI",coef:"",tauxH:"",abattement:false});
+  const [s,setS]=useState({nom:"",contrat:"CDI",coef:"",tauxH:"",abattement:false,dateEmbauche:""});
   return(
     <div style={{display:"flex",gap:10,flexWrap:"wrap",alignItems:"flex-end"}}>
       <F label="Nom *" value={s.nom} onChange={v=>setS(p=>({...p,nom:v}))} placeholder="NOM Prénom"/>
+      <F label="Date d'embauche *" value={s.dateEmbauche} type="date" onChange={v=>setS(p=>({...p,dateEmbauche:v}))}/>
       <F label="Contrat" value={s.contrat} onChange={v=>setS(p=>({...p,contrat:v}))}/>
       <F label="Coef." value={s.coef} onChange={v=>setS(p=>({...p,coef:v}))}/>
       <F label="Taux H" value={s.tauxH} type="number" onChange={v=>setS(p=>({...p,tauxH:v}))}/>
@@ -1316,9 +1395,9 @@ function AjoutSalarié({onAdd}){
         <label style={{fontSize:11,fontWeight:600,color:"#666"}}>Abattement</label>
         <input type="checkbox" checked={s.abattement} onChange={e=>setS(p=>({...p,abattement:e.target.checked}))}/>
       </div>
-      <button style={{padding:"8px 16px",borderRadius:7,background:"#27ae60",border:"none",color:"#fff",fontWeight:600,cursor:"pointer"}}
-        disabled={!s.nom}
-        onClick={()=>{onAdd({...s,tauxH:parseFloat(s.tauxH)||null,coef:isNaN(+s.coef)?s.coef:+s.coef});setS({nom:"",contrat:"CDI",coef:"",tauxH:"",abattement:false});}}>
+      <button style={{padding:"8px 16px",borderRadius:7,background:(!s.nom||!s.dateEmbauche)?"#a8d5b5":"#27ae60",border:"none",color:"#fff",fontWeight:600,cursor:"pointer"}}
+        disabled={!s.nom||!s.dateEmbauche}
+        onClick={()=>{onAdd({...s,tauxH:parseFloat(s.tauxH)||null,coef:isNaN(+s.coef)?s.coef:+s.coef});setS({nom:"",contrat:"CDI",coef:"",tauxH:"",abattement:false,dateEmbauche:""});}}>
         Ajouter
       </button>
     </div>
