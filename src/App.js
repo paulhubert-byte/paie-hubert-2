@@ -1565,7 +1565,6 @@ function CarteZones({depot,chantiers,onDepot,onTrouverDepot,depotRegle,onRecalcu
       mapRef.current=m; setPret(true);
     }).catch(()=>{ if(!annule) setErreur(true); });
     return ()=>{ annule=true; if(mapRef.current){ mapRef.current.remove(); mapRef.current=null; } };
-  // eslint-disable-next-line react-hooks/exhaustive-deps
   },[]);
 
   // Dessin : cercles, étiquettes, dépôt, chantiers
@@ -1597,7 +1596,6 @@ function CarteZones({depot,chantiers,onDepot,onTrouverDepot,depotRegle,onRecalcu
       html:`<div style="font-size:24px;line-height:28px;text-align:center;filter:drop-shadow(0 1px 2px rgba(0,0,0,.5))">🏠</div>`})})
       .bindTooltip("Dépôt HUBERT — 1 allée de la Batellerie<br><i>glissez-le pour corriger sa position</i>").addTo(g);
     dm.on("dragend",e=>{const p=e.target.getLatLng();onDepot({lat:p.lat,lng:p.lng});});
-  // eslint-disable-next-line react-hooks/exhaustive-deps
   },[pret,depot.lat,depot.lng,chantiers]);
 
   const btn={padding:"6px 10px",borderRadius:6,border:"1.5px solid #1a3a5c",background:"#fff",color:"#1a3a5c",fontWeight:700,fontSize:11,cursor:"pointer"};
