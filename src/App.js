@@ -451,6 +451,9 @@ export default function App() {
   const [newCh, setNewCh]         = useState({nom:"",ville:"",km:"",zone:""});
   const [chFiltre, setChFiltre]   = useState("");
   const [voirArchives, setVoirArchives] = useState(false);
+  const [placeChId, setPlaceChId] = useState(null);   // chantier en attente de placement sur la carte
+  const [focusCarte, setFocusCarte] = useState(null); // {lat,lng,t} pour centrer la carte
+  const [carteVersion, setCarteVersion] = useState(0); // force le redessin si un déplacement est annulé
   const [geoLoading, setGeoLoading] = useState(false);
   // Modal absence
   const [modalAbs, setModalAbs]   = useState(null); // {semId,salId,jourIdx,manquant}
@@ -684,6 +687,18 @@ export default function App() {
     setChantiers(p=>[...p,ch].sort((a,b)=>a.nom.localeCompare(b.nom)));
     setNewCh({nom:"",ville:"",km:"",zone:""});
     toast_(`✓ ${ch.nom} — Zone ${zone}${ch.km!==null?` (${ch.km} km à vol d'oiseau)`:""}`);
+  }
+  // Position précise d'un chantier (glissé ou placé sur la carte) → distance et zone recalculées
+  function positionnerChantier(id, pos){
+    const c=chantiers.find(x=>x.id===id); if(!c)return;
+    const km=Math.round(distKm(depot,pos)*10)/10, zone=zoneFromKm(km);
+    const avant=c.zone?` (avant : zone ${c.zone}${c.km!=null?`, ${c.km} km`:""})`:"";
+    if(!window.confirm(`Nouvelle position de "${c.nom}" :\n${km} km à vol d'oiseau → zone ${zone}${avant}\n\nEnregistrer ?\n(Les jours déjà saisis gardent leur zone ; la nouvelle zone sert pour les prochains jours.)`)){
+      setCarteVersion(v=>v+1); return;
+    }
+    setChantiers(p=>p.map(x=>x.id===id?{...x,lat:pos.lat,lng:pos.lng,km,zone,zoneCorrigee:false,kmManuel:false,source:"placé sur la carte"}:x));
+    setPlaceChId(null);
+    toast_(`✓ ${c.nom} — Zone ${zone} (${km} km)`);
   }
   // Retirer un chantier de la liste : il reste lisible dans les semaines déjà saisies
   function archiverChantier(c){
@@ -1368,7 +1383,7 @@ export default function App() {
           <div style={CSS.card}>
             <div style={{...CSS.cardTitle,display:"flex",justifyContent:"space-between",alignItems:"center",flexWrap:"wrap",gap:6}}>
               <span>🗺️ Carte des zones depuis le dépôt</span>
-              <span style={{fontSize:10,fontWeight:400,color:"#888"}}>Cliquez n'importe où sur la carte pour voir la distance et la zone</span>
+              <span style={{fontSize:10,fontWeight:400,color:"#888"}}>Cliquez sur la carte pour voir distance et zone · glissez un point de chantier pour le positionner précisément</span>
             </div>
             <CarteZones depot={depot} chantiers={actifs}
               onDepot={pos=>{setConfig(p=>({...p,depot:{lat:pos.lat,lng:pos.lng,regle:true}}));toast_("Position du dépôt enregistrée");}}
@@ -1380,7 +1395,11 @@ export default function App() {
                 }catch(e){toast_("Recherche impossible (pas de connexion ?)",false);return null;}
               }}
               depotRegle={!!config.depot?.regle}
-              onRecalculer={recalculerZones}/>
+              onRecalculer={recalculerZones}
+              placeCh={chantiers.find(c=>c.id===placeChId)||null}
+              onAnnulerPlace={()=>setPlaceChId(null)}
+              onPositionChantier={positionnerChantier}
+              focus={focusCarte} version={carteVersion}/>
           </div>
 
           <div style={{padding:"10px 16px",background:"#e8f4fd",borderRadius:8,fontSize:13,color:"#1a5276"}}>
@@ -1411,6 +1430,17 @@ export default function App() {
                 {c.adresseGeo&&(
                   <div style={{fontSize:9,color:"#bbb",marginTop:2,fontStyle:"italic"}} title={c.adresseGeo}>
                     📍 {c.adresseGeo.split(",").slice(0,2).join(",")}
+                  </div>
+                )}
+                {!c.archive&&(
+                  <div style={{display:"flex",gap:6,marginTop:8,flexWrap:"wrap"}}>
+                    {c.lat&&c.lng
+                      ? <button style={{...CSS.btnDelSm,borderColor:"#2980b9",color:"#2980b9"}}
+                          onClick={()=>{setFocusCarte({lat:c.lat,lng:c.lng,t:Date.now()});document.getElementById("carte-zones")?.scrollIntoView({behavior:"smooth",block:"center"});}}>
+                          🔍 Voir / déplacer sur la carte</button>
+                      : <button style={{...CSS.btnDelSm,borderColor:"#e67e22",color:"#e67e22"}}
+                          onClick={()=>{setPlaceChId(c.id);document.getElementById("carte-zones")?.scrollIntoView({behavior:"smooth",block:"center"});}}>
+                          📍 Placer sur la carte</button>}
                   </div>
                 )}
                 {!c.archive&&(
@@ -1539,13 +1569,13 @@ function chargerLeaflet(){
   });
   return window.__leafletP;
 }
-function CarteZones({depot,chantiers,onDepot,onTrouverDepot,depotRegle,onRecalculer}){
+function CarteZones({depot,chantiers,onDepot,onTrouverDepot,depotRegle,onRecalculer,placeCh,onAnnulerPlace,onPositionChantier,focus,version}){
   const box=useRef(null), mapRef=useRef(null), grpRef=useRef(null);
-  const depotRef=useRef(depot), modeRef=useRef(false);
+  const depotRef=useRef(depot), modeRef=useRef(false), placeRef=useRef(null), posChRef=useRef(onPositionChantier);
   const [erreur,setErreur]=useState(false);
   const [modeDepot,setModeDepot]=useState(false);
   const [pret,setPret]=useState(false);
-  depotRef.current=depot; modeRef.current=modeDepot;
+  depotRef.current=depot; modeRef.current=modeDepot; placeRef.current=placeCh; posChRef.current=onPositionChantier;
 
   useEffect(()=>{
     let annule=false;
@@ -1557,6 +1587,7 @@ function CarteZones({depot,chantiers,onDepot,onTrouverDepot,depotRegle,onRecalcu
       m.on("click",e=>{
         const pos={lat:e.latlng.lat,lng:e.latlng.lng};
         if(modeRef.current){ onDepot(pos); setModeDepot(false); return; }
+        if(placeRef.current){ posChRef.current(placeRef.current.id,pos); return; }
         const km=distKm(depotRef.current,pos), z=zoneFromKm(km);
         L.popup().setLatLng(e.latlng)
           .setContent(`<b>${km.toFixed(1)} km</b> à vol d'oiseau du dépôt<br><span style="color:${zoneColor(z)};font-weight:700">Zone ${z}</span> (${zoneLabel(z)})`)
@@ -1588,15 +1619,22 @@ function CarteZones({depot,chantiers,onDepot,onTrouverDepot,depotRegle,onRecalcu
     });
     // Chantiers positionnés
     chantiers.filter(ch=>ch.lat&&ch.lng).forEach(ch=>{
-      L.circleMarker([ch.lat,ch.lng],{radius:6,color:"#1a3a5c",weight:2,fillColor:zoneColor(ch.zone),fillOpacity:1})
-        .bindTooltip(`<b>${ch.nom}</b> — Zone ${ch.zone}${ch.km!=null?` · ${ch.km} km`:""}`).addTo(g);
+      const mk=L.marker([ch.lat,ch.lng],{draggable:true,icon:L.divIcon({className:"",iconSize:[18,18],iconAnchor:[9,9],
+        html:`<div style="width:14px;height:14px;border-radius:50%;background:${zoneColor(ch.zone)};border:2.5px solid #1a3a5c;box-shadow:0 1px 3px rgba(0,0,0,.4);cursor:move"></div>`})})
+        .bindTooltip(`<b>${ch.nom}</b> — Zone ${ch.zone}${ch.km!=null?` · ${ch.km} km`:""}<br><i>glissez pour le positionner précisément</i>`).addTo(g);
+      mk.on("dragend",e=>{const p=e.target.getLatLng();posChRef.current(ch.id,{lat:p.lat,lng:p.lng});});
     });
     // Dépôt (déplaçable)
     const dm=L.marker(c,{draggable:true,zIndexOffset:1000,icon:L.divIcon({className:"",iconSize:[30,30],iconAnchor:[15,28],
       html:`<div style="font-size:24px;line-height:28px;text-align:center;filter:drop-shadow(0 1px 2px rgba(0,0,0,.5))">🏠</div>`})})
       .bindTooltip("Dépôt HUBERT — 1 allée de la Batellerie<br><i>glissez-le pour corriger sa position</i>").addTo(g);
     dm.on("dragend",e=>{const p=e.target.getLatLng();onDepot({lat:p.lat,lng:p.lng});});
-  },[pret,depot.lat,depot.lng,chantiers]);
+  },[pret,depot.lat,depot.lng,chantiers,version]);
+
+  // Centrer sur un chantier demandé
+  useEffect(()=>{
+    if(pret&&focus&&mapRef.current) mapRef.current.setView([focus.lat,focus.lng],16);
+  },[pret,focus]);
 
   const btn={padding:"6px 10px",borderRadius:6,border:"1.5px solid #1a3a5c",background:"#fff",color:"#1a3a5c",fontWeight:700,fontSize:11,cursor:"pointer"};
   return(
@@ -1605,6 +1643,12 @@ function CarteZones({depot,chantiers,onDepot,onTrouverDepot,depotRegle,onRecalcu
         <div style={{background:"#fff7e6",border:"1px solid #f5b041",borderRadius:7,padding:"7px 10px",fontSize:11,color:"#7e5109",marginBottom:6}}>
           ⚠ La position exacte du dépôt n'est pas encore confirmée. Vérifiez la maison 🏠 sur la carte : glissez-la sur le 1 allée de la Batellerie,
           ou utilisez « Trouver l'adresse du dépôt ».
+        </div>
+      )}
+      {placeCh&&(
+        <div style={{background:"#e67e22",color:"#fff",borderRadius:7,padding:"8px 12px",fontSize:12,fontWeight:700,marginBottom:6,display:"flex",alignItems:"center",gap:10}}>
+          👆 Cliquez sur la carte à l'emplacement du chantier « {placeCh.nom} » (zoomez d'abord pour être précis)
+          <button style={{...btn,padding:"3px 8px"}} onClick={onAnnulerPlace}>Annuler</button>
         </div>
       )}
       <div style={{display:"flex",gap:6,flexWrap:"wrap",marginBottom:6}}>
@@ -1621,7 +1665,7 @@ function CarteZones({depot,chantiers,onDepot,onTrouverDepot,depotRegle,onRecalcu
       </div>
       {erreur
         ? <div style={{padding:20,textAlign:"center",color:"#c0392b",background:"#fdecea",borderRadius:8,fontSize:12}}>Carte indisponible (pas de connexion Internet ?)</div>
-        : <div ref={box} style={{height:460,borderRadius:8,overflow:"hidden",border:"1px solid #d5dde8",cursor:modeDepot?"crosshair":"grab"}}/>}
+        : <div id="carte-zones" ref={box} style={{height:460,borderRadius:8,overflow:"hidden",border:"1px solid #d5dde8",cursor:(modeDepot||placeCh)?"crosshair":"grab"}}/>}
       <div style={{display:"flex",gap:4,flexWrap:"wrap",marginTop:6}}>
         {ZONES.map(z=>(
           <span key={z} style={{fontSize:10,padding:"2px 7px",borderRadius:10,background:zoneColor(z),color:"#fff",fontWeight:700}}>
