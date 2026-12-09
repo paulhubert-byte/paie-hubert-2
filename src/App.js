@@ -39,6 +39,23 @@ const H_SEM  = 35;     // base hebdo
 const H_HS50 = 43;     // seuil HS50%
 const JOURS  = ["Lundi","Mardi","Mercredi","Jeudi","Vendredi"];
 const ZONES  = [1,2,3,4,5,6,7,8,9,10];
+// Limites des zones (km à vol d'oiseau depuis le dépôt) : zone 1 < 10 km, zone 2 < 20 km… zone 10 au-delà de 110 km
+const ZONE_MAX_KM = [10,20,30,40,50,60,70,90,110];
+function zoneFromKm(km){ for(let i=0;i<ZONE_MAX_KM.length;i++){ if(km<ZONE_MAX_KM[i]) return i+1; } return 10; }
+function zoneLabel(z){ const min=z===1?0:ZONE_MAX_KM[z-2]; const max=ZONE_MAX_KM[z-1]; return max?`${min} à ${max} km`:`plus de ${min} km`; }
+// Dépôt : 1 allée de la Batellerie, 76920 Amfreville-la-Mi-Voie (position réglable sur la carte)
+const DEPOT_ADRESSE = "1 Allée de la Batellerie, 76920 Amfreville-la-Mi-Voie";
+const DEPOT_DEFAUT  = { lat:49.4028, lng:1.1311 }; // centre d'Amfreville-la-Mi-Voie, en attendant le réglage précis
+function distKm(a, b){
+  const R=6371, dLat=(b.lat-a.lat)*Math.PI/180, dLng=(b.lng-a.lng)*Math.PI/180;
+  const x=Math.sin(dLat/2)**2+Math.cos(a.lat*Math.PI/180)*Math.cos(b.lat*Math.PI/180)*Math.sin(dLng/2)**2;
+  return R*2*Math.atan2(Math.sqrt(x),Math.sqrt(1-x));
+}
+// Nombre saisi avec virgule ou point
+function num(v){ const n=parseFloat(String(v??"").replace(",",".")); return isNaN(n)?0:n; }
+// Panier du jour : automatique (> 4 h travaillées, hors CFA) sauf forçage manuel
+function panierAuto(j){ const h=num(j.heures); return !j.horsContrat && h>4 && j.chantier!=="CFA"; }
+function panierJour(j){ if(j.panierForce==="oui") return true; if(j.panierForce==="non") return false; return panierAuto(j); }
 
 // ─── Salariés de base ─────────────────────────────────────────────────────────
 const SALARIES_DEFAUT = [
@@ -135,7 +152,7 @@ function creerJours(s, lundi, feries){
 
 // Calcul HS semaine
 function calcSemaine(jours) {
-  const total = jours.reduce((s,j)=>s+(parseFloat(j.heures)||0),0);
+  const total = jours.reduce((s,j)=>s+num(j.heures),0);
   const hs25 = Math.max(0, Math.min(total,H_HS50)-H_SEM);
   const hs50 = Math.max(0, total-H_HS50);
   const absH = jours.reduce((s,j)=>s+(parseFloat(j.absHeures)||0),0);
@@ -168,9 +185,10 @@ function calcMois(semaines, salId, moisIdx, annee, salaries) {
     hs25 += r.hs25; hs50 += r.hs50;
 
     joursDuMois.forEach(j=>{
-      const h=parseFloat(j.heures)||0;
-      if(h>4 && j.chantier!=="CFA" && !isForfait) paniers++;
-      if(j.chantier && j.chantier!=="CFA" && j.zone){
+      const h=num(j.heures);
+      if(!isForfait && panierJour(j)) paniers++;
+      // 0 h travaillée → ni trajet ni transport
+      if(h>0 && j.chantier && j.chantier!=="CFA" && j.zone){
         trajet[j.zone]=(trajet[j.zone]||0)+1;
         if(!j.vehEnt) transport[j.zone]=(transport[j.zone]||0)+1;
       }
@@ -423,13 +441,16 @@ export default function App() {
   const [salaries, setSalaries]   = useState(SALARIES_DEFAUT);
   const [chantiers, setChantiers] = useState([]);
   const [extras, setExtras]       = useState({}); // {salId:{acompte,saisieArr,fraisPro,obs,tauxH}}
+  const [config, setConfig]       = useState({}); // {depot:{lat,lng,regle}}
   const [vue, setVue]             = useState("saisie");
   const [semId, setSemId]         = useState(null);
   const [salId, setSalId]         = useState(1);
   const [toast, setToast]         = useState({msg:"",ok:true});
   const [syncing, setSyncing]     = useState(true);
   const [newSem, setNewSem]       = useState({num:getISOWeek(now),annee:now.getFullYear()});
-  const [newCh, setNewCh]         = useState({nom:"",ville:""});
+  const [newCh, setNewCh]         = useState({nom:"",ville:"",km:"",zone:""});
+  const [chFiltre, setChFiltre]   = useState("");
+  const [voirArchives, setVoirArchives] = useState(false);
   const [geoLoading, setGeoLoading] = useState(false);
   // Modal absence
   const [modalAbs, setModalAbs]   = useState(null); // {semId,salId,jourIdx,manquant}
@@ -444,6 +465,7 @@ export default function App() {
       if(src.salaries) setSalaries(src.salaries);
       if(src.chantiers)setChantiers(src.chantiers);
       if(src.extras)   setExtras(src.extras);
+      if(src.config)   setConfig(src.config);
       setSyncing(false);
     }
     load();
@@ -451,10 +473,10 @@ export default function App() {
 
   useEffect(()=>{
     if(syncing)return;
-    const d={semaines,salaries,chantiers,extras};
+    const d={semaines,salaries,chantiers,extras,config};
     localStorage.setItem(SK,JSON.stringify(d));
     fbSave(d);
-  },[semaines,salaries,chantiers,extras]);
+  },[semaines,salaries,chantiers,extras,config]);
 
   function toast_(msg,ok=true){setToast({msg,ok});setTimeout(()=>setToast({msg:"",ok:true}),3000);}
 
@@ -552,7 +574,7 @@ export default function App() {
     if(!jour||!salaire)return;
     if(jour.horsContrat)return;
 
-    const h=parseFloat(jour.heures)||0;
+    const h=num(jour.heures);
     const ref=hRef(salaire, jour.dateStr);
 
     // Jour férié → 0h par défaut, mais si on saisit des heures c'est exceptionnel
@@ -607,7 +629,7 @@ export default function App() {
     // Si heures < référence → vérifier si le total semaine atteint quand même 35h
     // (ex: récup d'heures, décalage sur d'autres jours)
     const totalSem = saisie.jours.reduce((acc,j,i)=>{
-      const hj = i===jourIdx ? h : (parseFloat(j.heures)||0);
+      const hj = i===jourIdx ? h : num(j.heures);
       return acc+(j.ferie?0:hj);
     },0);
 
@@ -629,36 +651,70 @@ export default function App() {
   }
 
   // ─── Géolocalisation chantier ─────────────────────────────────────────────
+  const depot = config.depot || DEPOT_DEFAUT;
+  async function geocoder(q){
+    const res=await fetch(`https://nominatim.openstreetmap.org/search?format=json&q=${encodeURIComponent(q)}&limit=1&countrycodes=fr`,
+      {headers:{"Accept-Language":"fr"}});
+    const data=await res.json();
+    return data.length?{lat:parseFloat(data[0].lat),lng:parseFloat(data[0].lon),adresseGeo:data[0].display_name}:null;
+  }
   async function ajouterChantier(){
-    if(!newCh.nom||!newCh.ville){toast_("Nom et ville requis",false);return;}
+    const nom=newCh.nom.trim(), ville=newCh.ville.trim();
+    const kmSaisi=String(newCh.km).trim()!==""?num(newCh.km):null;
+    const zoneSaisie=newCh.zone?+newCh.zone:null;
+    if(!nom){toast_("Nom du chantier requis",false);return;}
+    if(!ville&&kmSaisi===null&&!zoneSaisie){toast_("Indiquez la ville, la distance ou la zone",false);return;}
+    if(chantiers.some(c=>!c.archive&&c.nom.toLowerCase()===nom.toLowerCase())){toast_("Ce chantier existe déjà",false);return;}
     setGeoLoading(true);
-    try{
-      // Chercher d'abord avec nom + ville, sinon juste la ville
-      const q=`${newCh.nom} ${newCh.ville} France`;
-      const q2=`${newCh.ville} France`;
-      let res=await fetch(`https://nominatim.openstreetmap.org/search?format=json&q=${encodeURIComponent(q)}&limit=1&countrycodes=fr`,
-        {headers:{"Accept-Language":"fr","User-Agent":"HubertPeinture/1.0"}});
-      let data=await res.json();
-      // Si pas de résultat précis, chercher par ville uniquement
-      if(!data.length){
-        res=await fetch(`https://nominatim.openstreetmap.org/search?format=json&q=${encodeURIComponent(q2)}&limit=1&countrycodes=fr`,
-          {headers:{"Accept-Language":"fr","User-Agent":"HubertPeinture/1.0"}});
-        data=await res.json();
-      }
-      if(!data.length)throw new Error();
-      const lat=parseFloat(data[0].lat),lng=parseFloat(data[0].lon);
-      // Coordonnées précises du dépôt : 1 Allée de la Batellerie, Amfreville-la-Mi-Voie
-      const DLAT=49.3614, DLNG=1.1069;
-      const dLat=(lat-DLAT)*Math.PI/180,dLng=(lng-DLNG)*Math.PI/180;
-      const a=Math.sin(dLat/2)**2+Math.cos(DLAT*Math.PI/180)*Math.cos(lat*Math.PI/180)*Math.sin(dLng/2)**2;
-      const km=6371*2*Math.atan2(Math.sqrt(a),Math.sqrt(1-a));
-      const zone=km<10?1:km<20?2:km<30?3:km<40?4:km<50?5:km<60?6:km<70?7:km<90?8:km<110?9:10;
-      const ch={id:Date.now().toString(),nom:newCh.nom,ville:newCh.ville,lat,lng,km:Math.round(km*10)/10,zone,adresseGeo:data[0].display_name};
-      setChantiers(p=>[...p,ch].sort((a,b)=>a.nom.localeCompare(b.nom)));
-      setNewCh({nom:"",ville:""});
-      toast_(`✓ ${ch.nom} — Zone ${zone} (${ch.km} km à vol d'oiseau)`);
-    }catch(e){toast_("Adresse introuvable — vérifiez la ville",false);}
+    // Position sur la carte (si la ville est connue) — ne bloque pas si la distance ou la zone est saisie
+    let geo=null;
+    if(ville){
+      try{ geo=await geocoder(`${nom} ${ville} France`) || await geocoder(`${ville} France`); }catch(e){ geo=null; }
+    }
     setGeoLoading(false);
+    let km=null, zone=null, source="";
+    if(zoneSaisie){ zone=zoneSaisie; km=kmSaisi!==null?kmSaisi:(geo?distKm(depot,geo):null); source="zone saisie"; }
+    else if(kmSaisi!==null){ km=kmSaisi; zone=zoneFromKm(km); source="distance saisie"; }
+    else if(geo){ km=distKm(depot,geo); zone=zoneFromKm(km); source="calculée"; }
+    else { toast_("Ville introuvable — saisissez la distance ou la zone",false); return; }
+    const ch={id:Date.now().toString(),nom,ville,zone,
+      km:km!==null?Math.round(km*10)/10:null,
+      lat:geo?geo.lat:null,lng:geo?geo.lng:null,adresseGeo:geo?geo.adresseGeo:"",
+      zoneCorrigee:!!zoneSaisie, kmManuel:kmSaisi!==null, source};
+    setChantiers(p=>[...p,ch].sort((a,b)=>a.nom.localeCompare(b.nom)));
+    setNewCh({nom:"",ville:"",km:"",zone:""});
+    toast_(`✓ ${ch.nom} — Zone ${zone}${ch.km!==null?` (${ch.km} km à vol d'oiseau)`:""}`);
+  }
+  // Retirer un chantier de la liste : il reste lisible dans les semaines déjà saisies
+  function archiverChantier(c){
+    if(!window.confirm(`Retirer "${c.nom}" de la liste des chantiers ?\n\nLes semaines déjà saisies ne sont pas modifiées (heures, zones, trajets).`))return;
+    setChantiers(p=>p.map(x=>x.id===c.id?{...x,archive:true}:x));
+    toast_(`"${c.nom}" retiré de la liste`);
+  }
+  function restaurerChantier(c){
+    setChantiers(p=>p.map(x=>x.id===c.id?{...x,archive:false}:x));
+    toast_(`"${c.nom}" remis dans la liste`);
+  }
+  function supprimerDefinitif(c){
+    const utilise=semaines.some(sem=>Object.values(sem.saisies||{}).some(sa=>(sa.jours||[]).some(j=>j.chantier===c.id)));
+    const msg=utilise
+      ? `"${c.nom}" apparaît dans des semaines déjà saisies.\nLes zones, trajets et paniers de ces semaines restent justes, mais le nom du chantier n'y sera plus affiché.\n\nSupprimer définitivement ?`
+      : `Supprimer définitivement "${c.nom}" ?`;
+    if(!window.confirm(msg))return;
+    setChantiers(p=>p.filter(x=>x.id!==c.id));
+    toast_(`"${c.nom}" supprimé`);
+  }
+  // Recalcule la zone des chantiers à partir de la position du dépôt (hors zones/distances saisies à la main)
+  function recalculerZones(){
+    const cibles=chantiers.filter(c=>c.lat&&c.lng&&!c.zoneCorrigee&&!c.kmManuel);
+    if(!cibles.length){toast_("Aucun chantier à recalculer");return;}
+    const changes=cibles.map(c=>{const km=distKm(depot,c);return{c,km,z:zoneFromKm(km)};}).filter(x=>x.z!==x.c.zone);
+    if(!window.confirm(`Recalculer la distance des ${cibles.length} chantiers positionnés depuis le dépôt ?\n${changes.length} changeraient de zone.\n\nSeuls les prochains jours saisis utiliseront la nouvelle zone : les semaines déjà saisies ne changent pas.`))return;
+    setChantiers(p=>p.map(c=>{
+      if(!c.lat||!c.lng||c.zoneCorrigee||c.kmManuel)return c;
+      const km=distKm(depot,c);return{...c,km:Math.round(km*10)/10,zone:zoneFromKm(km)};
+    }));
+    toast_(`Zones recalculées — ${changes.length} modifiée(s)`);
   }
 
   // ─── RENDU ────────────────────────────────────────────────────────────────
@@ -726,14 +782,20 @@ export default function App() {
               </div>
               <div style={CSS.semList}>
                 {semMois.length===0&&<div style={{fontSize:10,color:"#bbb",padding:6}}>Aucune semaine</div>}
-                {semMois.map(s=>(
+                {semMois.map(s=>{
+                  const fiches=Object.values(s.saisies||{});
+                  const ok=fiches.filter(sa=>(sa.jours||[]).every(j=>j.valide||!!j.ferie)).length;
+                  const complete=fiches.length>0&&ok===fiches.length;
+                  return(
                   <button key={s.id}
-                    style={{...CSS.semBtn,...(semId===s.id?CSS.semBtnOn:{})}}
+                    style={{...CSS.semBtn,...(complete?{borderLeft:"5px solid #27ae60"}:{borderLeft:"5px solid #f39c12"}),...(semId===s.id?CSS.semBtnOn:{})}}
                     onClick={()=>setSemId(s.id)}>
-                    <div style={{fontWeight:600}}>S{s.numSem}</div>
+                    <div style={{fontWeight:600}}>S{s.numSem} {complete?"✓":""}</div>
                     <div style={{fontSize:9,opacity:.7}}>{fmtJour(new Date(s.lundi))}</div>
+                    <div style={{fontSize:9,fontWeight:700,color:complete?"#27ae60":"#b9770e"}}>{ok}/{fiches.length} validées</div>
                   </button>
-                ))}
+                  );
+                })}
               </div>
             </div>
 
@@ -745,14 +807,19 @@ export default function App() {
                 {semaine&&salSem.map(s=>{
                   const sai=semaine.saisies[s.id];
                   const done=sai?.jours.every(j=>j.valide||!!j.ferie);
+                  const reste=(sai?.jours||[]).filter(j=>!(j.valide||j.ferie)).length;
                   return(
-                    <div key={s.id} style={{...CSS.salCard,...(salId===s.id?CSS.salOn:{})}}
+                    <div key={s.id} style={{...CSS.salCard,
+                        ...(done?{background:"#e9f7ef",borderLeft:"5px solid #27ae60"}:{background:"#fffaf0",borderLeft:"5px solid #f39c12"}),
+                        ...(salId===s.id?CSS.salOn:{})}}
                       onClick={()=>setSalId(s.id)}>
                       <div style={{flex:1}}>
                         <div style={CSS.salNom}>{s.nom}</div>
                         <div style={{fontSize:9,color:"#aaa"}}>{s.contrat} · {s.coef}</div>
                       </div>
-                      <span style={CSS.salCheck}>{done?"✓":""}</span>
+                      {done
+                        ? <span style={{fontSize:9,fontWeight:800,color:"#fff",background:"#27ae60",borderRadius:10,padding:"2px 7px",whiteSpace:"nowrap"}}>✓ VALIDÉE</span>
+                        : <span style={{fontSize:9,fontWeight:700,color:"#b9770e",whiteSpace:"nowrap"}}>{reste} j. à valider</span>}
                     </div>
                   );
                 })}
@@ -762,8 +829,18 @@ export default function App() {
             {/* COLONNE 3 : Formulaire */}
             <div style={CSS.col3}>
               {(!semaine||!sal||!saisieAct)&&<Vide icone="📋" texte="Sélectionnez une semaine et un salarié"/>}
-              {semaine&&sal&&saisieAct&&(
-                <div style={CSS.formCard}>
+              {semaine&&sal&&saisieAct&&(()=>{
+                const ficheOk=saisieAct.jours.every(j=>j.valide||!!j.ferie);
+                const resteJ=saisieAct.jours.filter(j=>!(j.valide||j.ferie)).length;
+                return(
+                <div style={{...CSS.formCard,border:`3px solid ${ficheOk?"#27ae60":"#f39c12"}`}}>
+                  <div style={{margin:"-2px -2px 8px",padding:"8px 12px",borderRadius:6,fontWeight:800,fontSize:13,letterSpacing:.3,
+                    display:"flex",alignItems:"center",gap:8,
+                    background:ficheOk?"#27ae60":"#fef5e7",color:ficheOk?"#fff":"#9a5b00"}}>
+                    {ficheOk
+                      ? <>✅ FICHE VALIDÉE — {sal.nom} — semaine {semaine.numSem}</>
+                      : <>⏳ Fiche en cours — {resteJ} jour{resteJ>1?"s":""} à valider (bouton OK de chaque jour ou « ✓ tout »)</>}
+                  </div>
                   {/* En-tête salarié */}
                   <div style={CSS.formHead}>
                     <div>
@@ -776,14 +853,31 @@ export default function App() {
 
                         {/* Bouton 35h : remplit et valide toute la semaine */}
                         {(()=>{
-                          const toutValide=saisieAct.jours.filter(j=>!j.ferie&&!j.horsContrat).every(j=>j.valide);
+                          const jt=saisieAct.jours.filter(j=>!j.ferie&&!j.horsContrat);
+                          // Coché seulement si tous les jours sont validés ET aux heures normales (= 35 h)
+                          const toutValide=jt.length>0&&jt.every(j=>j.valide&&Math.round(num(j.heures)*100)===Math.round(hRef(sal,j.dateStr)*100));
+                          const modifie=jt.some(j=>j.valide&&Math.round(num(j.heures)*100)!==Math.round(hRef(sal,j.dateStr)*100));
                           return(
                             <button
-                              title={toutValide?"Semaine validée à 35h":"Valider semaine complète 35h"}
+                              title={toutValide?"Semaine validée — cliquer pour annuler la validation et modifier les heures":"Valider semaine complète 35h"}
                               style={{fontSize:10,padding:"3px 8px",borderRadius:5,cursor:"pointer",fontWeight:700,
                                 border:`1.5px solid ${toutValide?"#27ae60":"#1a3a5c"}`,
                                 background:toutValide?"#27ae60":"#1a3a5c",color:"#fff"}}
                               onClick={()=>{
+                                if(toutValide){
+                                  // Décocher : les jours repassent « à valider », les heures restent modifiables
+                                  setSemaines(p=>p.map(s=>{
+                                    if(s.id!==semId)return s;
+                                    const jours=s.saisies[salId].jours.map(j=>{
+                                      if(j.ferie||j.horsContrat)return j;
+                                      return{...j,valide:false,presaisie:false};
+                                    });
+                                    return{...s,saisies:{...s.saisies,[salId]:{...s.saisies[salId],jours}}};
+                                  }));
+                                  toast_("Validation annulée — modifiez les heures puis validez chaque jour (OK) ou « ✓ tout »");
+                                  return;
+                                }
+                                if(modifie&&!window.confirm("Des heures différentes ont déjà été saisies cette semaine.\nLes remplacer par une semaine normale de 35 h ?"))return;
                                 setSemaines(p=>p.map(s=>{
                                   if(s.id!==semId)return s;
                                   const jours=s.saisies[salId].jours.map(j=>{
@@ -795,27 +889,29 @@ export default function App() {
                                   return{...s,saisies:{...s.saisies,[salId]:{...s.saisies[salId],jours,absences:[]}}};
                                 }));
                               }}>
-                              ✓ 35h
+                              {toutValide?"☑ 35h ✕":"☐ 35h"}
                             </button>
                           );
                         })()}
 
                         {/* Veh entreprise toute la semaine — propre à chaque salarié */}
-                        <label style={{fontSize:10,cursor:"pointer",display:"flex",alignItems:"center",gap:3}}>
+                        <label style={{fontSize:10,cursor:"pointer",display:"flex",alignItems:"center",gap:4}}
+                          title="Véhicule de l'entreprise toute la semaine (pas d'indemnité de transport)">
                           <input type="checkbox"
-                            checked={saisieAct.jours.filter(j=>!j.ferie&&parseFloat(j.heures)>0).length>0 &&
-                                     saisieAct.jours.filter(j=>!j.ferie&&parseFloat(j.heures)>0).every(j=>j.vehEnt)}
+                            checked={saisieAct.jours.filter(j=>!j.ferie&&num(j.heures)>0).length>0 &&
+                                     saisieAct.jours.filter(j=>!j.ferie&&num(j.heures)>0).every(j=>j.vehEnt)}
                             onChange={e=>{
                               const val=e.target.checked;
                               setSemaines(p=>p.map(s=>{
                                 if(s.id!==semId)return s;
                                 const jours=s.saisies[salId].jours.map(j=>
-                                  (!j.ferie&&parseFloat(j.heures)>0)?{...j,vehEnt:val}:j
+                                  (!j.ferie&&num(j.heures)>0)?{...j,vehEnt:val}:j
                                 );
                                 return{...s,saisies:{...s.saisies,[salId]:{...s.saisies[salId],jours}}};
                               }));
                             }}/>
-                          🚐 sem.
+                          <Camionnette taille={30}/>
+                          <span style={{lineHeight:1.1}}>Véhicule<br/>entreprise sem.</span>
                         </label>
 
                         {/* Motif absence toute la semaine */}
@@ -847,6 +943,8 @@ export default function App() {
                           <Pill l="HS 25%" v={calcSem.hs25.toFixed(1)+"h"} c="#e67e22" dim={!calcSem.hs25}/>
                           <Pill l="HS 50%" v={calcSem.hs50.toFixed(1)+"h"} c="#c0392b" dim={!calcSem.hs50}/>
                           <Pill l="Abs." v={calcSem.absH.toFixed(1)+"h"} c="#8e44ad" dim={!calcSem.absH}/>
+                          {!sal.forfait&&sal.coef!=="Cadre"&&(()=>{const np=saisieAct.jours.filter(panierJour).length;
+                            return <Pill l="Paniers" v={String(np)} c="#16a085" dim={!np}/>;})()}
                         </div>
                       )}
                     </div>
@@ -869,7 +967,15 @@ export default function App() {
                         </th>
                         <th style={CSS.jth}>Chantier</th>
                         <th style={CSS.jth}>Zone</th>
-                        <th style={CSS.jth}>🚐</th>
+                        <th style={CSS.jth} title="Utilisation du véhicule de l'entreprise (pas d'indemnité de transport)">
+                          <div style={{display:"flex",flexDirection:"column",alignItems:"center",gap:1}}>
+                            <Camionnette taille={34}/>
+                            <span style={{fontSize:8,lineHeight:1}}>Véhicule entreprise</span>
+                          </div>
+                        </th>
+                        {!sal.forfait&&sal.coef!=="Cadre"&&(
+                          <th style={CSS.jth} title="Panier repas : automatique au-delà de 4 h travaillées. Cliquez pour forcer.">🍽 Panier</th>
+                        )}
                         <th style={CSS.jth}>Absence / Motif</th>
                       </tr>
                     </thead>
@@ -881,16 +987,16 @@ export default function App() {
                               <td style={CSS.jtd}>
                                 <div style={{fontWeight:600,fontSize:11,color:"#aaa"}}>{fmtJour(new Date(j.dateStr))}</div>
                               </td>
-                              <td colSpan={5} style={{...CSS.jtd,fontSize:10,color:"#aaa",fontStyle:"italic"}}>
+                              <td colSpan={(!sal.forfait&&sal.coef!=="Cadre")?6:5} style={{...CSS.jtd,fontSize:10,color:"#aaa",fontStyle:"italic"}}>
                                 Pas encore embauché{sal.dateEmbauche?` (embauche le ${fmtDateFR(sal.dateEmbauche)})`:""}
                               </td>
                             </tr>
                           );
                         }
                         const hRefJ=hRef(sal,j.dateStr);
-                        const estPresaisie = !j.valide && !j.ferie;
-                        const estAbsent    = j.valide && parseFloat(j.heures) < hRefJ && !j.ferie && j.chantier!=="CFA";
-                        const estFerieNonTravaille = j.ferie && parseFloat(j.heures)===0;
+                        const estPresaisie = !j.valide && !j.ferie && j.presaisie!==false;
+                        const estAbsent    = j.valide && num(j.heures) < hRefJ && !j.ferie && j.chantier!=="CFA";
+                        const estFerieNonTravaille = j.ferie && num(j.heures)===0;
                         const bg = estFerieNonTravaille ? "#fffbea"
                                  : j.ferie              ? "#fff8dc"  // férié mais travaillé
                                  : estAbsent            ? "#fdf0ff"
@@ -920,7 +1026,10 @@ export default function App() {
                                     {j.valide ? "✓" : "OK"}
                                   </button>
                                 )}
-                                <input type="number" min="0" max="12" step="0.5"
+                                <input type="text" inputMode="decimal"
+                                  onFocus={e=>e.target.select()}
+                                  onKeyDown={e=>{ if(e.key==="Enter") e.target.blur(); }}
+                                  title="Tapez les heures du jour (ex : 7,5) puis Entrée"
                                   style={{
                                     ...CSS.hInput,
                                     color: estPresaisie ? "#bbb" : estAbsent ? "#8e44ad" : "#1a3a5c",
@@ -936,7 +1045,8 @@ export default function App() {
                                     setSemaines(p=>p.map(s=>{
                                       if(s.id!==semId)return s;
                                       const sa=s.saisies[salId];
-                                      const jours=sa.jours.map((jj,ii)=>ii===i?{...jj,heures:e.target.value,valide:false,presaisie:false}:jj);
+                                      const v=e.target.value.replace(",",".").replace(/[^0-9.]/g,"");
+                                      const jours=sa.jours.map((jj,ii)=>ii===i?{...jj,heures:v,valide:false,presaisie:false}:jj);
                                       return{...s,saisies:{...s.saisies,[salId]:{...sa,jours}}};
                                     }));
                                   }}
@@ -964,13 +1074,13 @@ export default function App() {
                                   }}>
                                   <option value="">— chantier —</option>
                                   <option value="CFA">CFA</option>
-                                  {chantiers.map(c=><option key={c.id} value={c.id}>{c.nom} · Z{c.zone}</option>)}
+                                  {chantiers.filter(c=>!c.archive||c.id===j.chantier).map(c=><option key={c.id} value={c.id}>{c.nom} · Z{c.zone}{c.archive?" (retiré)":""}</option>)}
                                 </select>
                                 {/* Contrôle saisie texte chantier */}
                                 {j.chantier&&j.chantier!=="CFA"&&(
                                   <span style={{fontSize:9,color:"#27ae60",fontWeight:700}}>✓</span>
                                 )}
-                                {!j.chantier&&j.valide&&parseFloat(j.heures)>0&&(
+                                {!j.chantier&&j.valide&&num(j.heures)>0&&(
                                   <span style={{fontSize:9,color:"#e67e22"}} title="Chantier non renseigné">⚠</span>
                                 )}
                               </div>
@@ -998,11 +1108,32 @@ export default function App() {
                               )}
                             </td>
                             <td style={{...CSS.jtd,textAlign:"center"}}>
-                              {j.chantier&&j.chantier!=="CFA"&&(
-                                <input type="checkbox" checked={j.vehEnt||false}
-                                  onChange={e=>updateJour(semId,salId,i,"vehEnt",e.target.checked)}/>
+                              {j.chantier&&j.chantier!=="CFA"&&num(j.heures)>0&&(
+                                <button onClick={()=>updateJour(semId,salId,i,"vehEnt",!j.vehEnt)}
+                                  title={j.vehEnt?"Véhicule de l'entreprise utilisé (pas d'indemnité de transport) — cliquer pour retirer":"Cliquer si le salarié utilise le véhicule de l'entreprise"}
+                                  style={{border:`2px solid ${j.vehEnt?"#1a5276":"#dde3ea"}`,background:j.vehEnt?"#eaf2fb":"#fff",
+                                    borderRadius:7,padding:"1px 4px",cursor:"pointer",opacity:j.vehEnt?1:.35,display:"inline-flex",alignItems:"center"}}>
+                                  <Camionnette taille={36}/>
+                                </button>
                               )}
                             </td>
+                            {!sal.forfait&&sal.coef!=="Cadre"&&(()=>{
+                              const auto=panierAuto(j), actif=panierJour(j), force=j.panierForce;
+                              const suivant = !force ? (auto?"non":"oui") : null; // un clic inverse, un 2e clic revient en automatique
+                              return(
+                                <td style={{...CSS.jtd,textAlign:"center"}}>
+                                  <button onClick={()=>updateJour(semId,salId,i,"panierForce",suivant)}
+                                    title={force?"Panier forcé à la main — cliquer pour revenir au calcul automatique"
+                                                :(auto?"Panier automatique (plus de 4 h) — cliquer pour le retirer":"Pas de panier automatique — cliquer pour en ajouter un")}
+                                    style={{minWidth:54,padding:"3px 6px",borderRadius:12,cursor:"pointer",fontSize:10,fontWeight:700,
+                                      border:`1.5px solid ${actif?"#16a085":"#ccc"}`,
+                                      background:actif?(force?"#16a085":"#e8f8f5"):(force?"#fdecea":"#fff"),
+                                      color:actif?(force?"#fff":"#16a085"):(force?"#c0392b":"#aaa")}}>
+                                    {actif?"🍽 Oui":"— Non"}{force?" ✋":""}
+                                  </button>
+                                </td>
+                              );
+                            })()}
                             <td style={CSS.jtd}>
                               {j.valide&&(j.absHeures||j.ferie)&&(
                                 <span style={{fontSize:10,color:"#8e44ad"}}>{j.absHeures}h — {j.motifAbs}</span>
@@ -1080,7 +1211,8 @@ export default function App() {
                     ):<div style={{fontSize:11,color:"#27ae60",fontWeight:700,padding:"5px 10px",background:"#f0fff4",borderRadius:7}}>✓ Tous les salariés saisis</div>}
                   </div>
                 </div>
-              )}
+                );
+              })()}
             </div>
           </div>
         </div>
@@ -1195,53 +1327,114 @@ export default function App() {
       )}
 
       {/* ══ CHANTIERS ══ */}
-      {vue==="chantiers"&&(
-        <div style={CSS.body}>
+      {vue==="chantiers"&&(()=>{
+        const q=chFiltre.trim().toLowerCase();
+        const actifs=chantiers.filter(c=>!c.archive);
+        const archives=chantiers.filter(c=>c.archive);
+        const liste=(voirArchives?archives:actifs).filter(c=>!q||c.nom.toLowerCase().includes(q)||(c.ville||"").toLowerCase().includes(q));
+        const kmApercu=String(newCh.km).trim()!==""?num(newCh.km):null;
+        return(
+        <div style={{...CSS.body,overflowY:"auto"}}>
           <div style={CSS.card}>
             <div style={CSS.cardTitle}>Ajouter un chantier</div>
             <div style={CSS.row}>
               <F label="Nom / Client *" value={newCh.nom} onChange={v=>setNewCh(p=>({...p,nom:v}))} placeholder="ex: M. Dupont"/>
-              <F label="Ville *" value={newCh.ville} onChange={v=>setNewCh(p=>({...p,ville:v}))} placeholder="ex: Rouen"/>
-              <button style={CSS.btnPrimary} onClick={ajouterChantier} disabled={geoLoading}>
+              <F label="Ville" value={newCh.ville} onChange={v=>setNewCh(p=>({...p,ville:v}))} placeholder="ex: Rouen"/>
+              <div style={{display:"flex",flexDirection:"column",gap:4}}>
+                <label style={{fontSize:11,fontWeight:600,color:"#666"}}>Distance vol d'oiseau (km)</label>
+                <input inputMode="decimal" placeholder="si connue" value={newCh.km}
+                  style={{padding:"8px 10px",borderRadius:7,border:"1.5px solid #d5dde8",fontSize:14,outline:"none",width:140}}
+                  onChange={e=>setNewCh(p=>({...p,km:e.target.value}))}/>
+              </div>
+              <div style={{display:"flex",flexDirection:"column",gap:4}}>
+                <label style={{fontSize:11,fontWeight:600,color:"#666"}}>Zone</label>
+                <select value={newCh.zone} onChange={e=>setNewCh(p=>({...p,zone:e.target.value}))}
+                  style={{padding:"8px 10px",borderRadius:7,border:"1.5px solid #d5dde8",fontSize:14,outline:"none"}}>
+                  <option value="">si connue</option>
+                  {ZONES.map(z=><option key={z} value={z}>Zone {z} ({zoneLabel(z)})</option>)}
+                </select>
+              </div>
+              <button style={{...CSS.btnPrimary,padding:"9px 14px",fontSize:12}} onClick={ajouterChantier} disabled={geoLoading}>
                 {geoLoading?"⏳ Calcul…":"📍 Ajouter"}
               </button>
             </div>
-            <div style={{fontSize:11,color:"#aaa",marginTop:6}}>Distance à vol d'oiseau depuis Amfreville-la-Mi-Voie</div>
+            <div style={{fontSize:11,color:"#888",marginTop:8,lineHeight:1.5}}>
+              Remplissez <b>au moins un</b> des trois : la ville (distance calculée depuis le dépôt), la distance à vol d'oiseau, ou la zone.
+              La zone saisie est prioritaire, puis la distance.
+              {kmApercu!==null&&!newCh.zone&&<span style={{color:"#1a5276",fontWeight:700}}> → {kmApercu} km = zone {zoneFromKm(kmApercu)}</span>}
+            </div>
           </div>
-          <div style={{marginTop:8,padding:"10px 16px",background:"#e8f4fd",borderRadius:8,fontSize:13,color:"#1a5276"}}>
+
+          <div style={CSS.card}>
+            <div style={{...CSS.cardTitle,display:"flex",justifyContent:"space-between",alignItems:"center",flexWrap:"wrap",gap:6}}>
+              <span>🗺️ Carte des zones depuis le dépôt</span>
+              <span style={{fontSize:10,fontWeight:400,color:"#888"}}>Cliquez n'importe où sur la carte pour voir la distance et la zone</span>
+            </div>
+            <CarteZones depot={depot} chantiers={actifs}
+              onDepot={pos=>{setConfig(p=>({...p,depot:{lat:pos.lat,lng:pos.lng,regle:true}}));toast_("Position du dépôt enregistrée");}}
+              onTrouverDepot={async()=>{
+                try{
+                  const g=await geocoder(DEPOT_ADRESSE);
+                  if(!g){toast_("Adresse du dépôt introuvable — placez-le à la main",false);return null;}
+                  return g;
+                }catch(e){toast_("Recherche impossible (pas de connexion ?)",false);return null;}
+              }}
+              depotRegle={!!config.depot?.regle}
+              onRecalculer={recalculerZones}/>
+          </div>
+
+          <div style={{padding:"10px 16px",background:"#e8f4fd",borderRadius:8,fontSize:13,color:"#1a5276"}}>
             ℹ️ Le chantier <b>CFA</b> est intégré par défaut — pas de trajet, transport ni panier.
           </div>
-          {chantiers.length===0&&<Vide icone="🏗️" texte="Aucun chantier enregistré"/>}
-          <div style={CSS.chGrid}>
-            {chantiers.map(c=>(
-              <div key={c.id} style={CSS.chCard}>
+
+          <div style={{display:"flex",gap:8,alignItems:"center",flexWrap:"wrap",margin:"4px 0"}}>
+            <input placeholder="🔍 Rechercher un chantier ou une ville…" value={chFiltre} onChange={e=>setChFiltre(e.target.value)}
+              style={{padding:"8px 10px",borderRadius:7,border:"1.5px solid #d5dde8",fontSize:13,outline:"none",flex:"1 1 220px",maxWidth:360}}/>
+            <button style={{...CSS.btnPrimary,background:voirArchives?"#7f8c8d":"#fff",color:voirArchives?"#fff":"#1a3a5c",border:"1.5px solid #1a3a5c"}}
+              onClick={()=>setVoirArchives(v=>!v)}>
+              {voirArchives?`← Chantiers actifs (${actifs.length})`:`🗄 Chantiers retirés (${archives.length})`}
+            </button>
+          </div>
+
+          {liste.length===0&&<Vide icone="🏗️" texte={q?"Aucun chantier trouvé":voirArchives?"Aucun chantier retiré":"Aucun chantier enregistré"}/>}
+          <div style={{...CSS.chGrid,overflowY:"visible",flex:"none"}}>
+            {liste.map(c=>(
+              <div key={c.id} style={{...CSS.chCard,...(c.archive?{opacity:.75,background:"#f7f7f7"}:{})}}>
                 <div style={{display:"flex",justifyContent:"space-between",alignItems:"flex-start",marginBottom:4}}>
                   <div style={{fontWeight:700,fontSize:13,color:"#1a3a5c",flex:1,marginRight:6}}>{c.nom}</div>
                   <div style={{...CSS.zoneBadge,background:zoneColor(c.zone)}}>Z{c.zone}</div>
                 </div>
-                <div style={{fontSize:11,color:"#888"}}>{c.ville}</div>
-                <div style={{fontSize:11,color:"#3498db",marginTop:2}}>📏 {c.km} km à vol d'oiseau</div>
+                {c.ville&&<div style={{fontSize:11,color:"#888"}}>{c.ville}</div>}
+                {c.km!==null&&c.km!==undefined&&(
+                  <div style={{fontSize:11,color:"#3498db",marginTop:2}}>📏 {c.km} km à vol d'oiseau{c.kmManuel?" (saisie)":""}</div>
+                )}
                 {c.adresseGeo&&(
                   <div style={{fontSize:9,color:"#bbb",marginTop:2,fontStyle:"italic"}} title={c.adresseGeo}>
                     📍 {c.adresseGeo.split(",").slice(0,2).join(",")}
                   </div>
                 )}
-                {/* Correction manuelle de la zone */}
-                <div style={{display:"flex",alignItems:"center",gap:6,marginTop:8}}>
-                  <label style={{fontSize:10,color:"#666"}}>Corriger zone :</label>
-                  <select style={{...CSS.input,width:55,fontSize:11,padding:"2px 4px"}}
-                    value={c.zone}
-                    onChange={e=>setChantiers(p=>p.map(x=>x.id===c.id?{...x,zone:+e.target.value,zoneCorrigee:true}:x))}>
-                    {[1,2,3,4,5,6,7,8,9,10].map(z=><option key={z} value={z}>{z}</option>)}
-                  </select>
-                  {c.zoneCorrigee&&<span style={{fontSize:9,color:"#e67e22",fontWeight:700}}>modifiée</span>}
+                {!c.archive&&(
+                  <div style={{display:"flex",alignItems:"center",gap:6,marginTop:8}}>
+                    <label style={{fontSize:10,color:"#666"}}>Corriger zone :</label>
+                    <select style={{...CSS.input,width:55,fontSize:11,padding:"2px 4px"}}
+                      value={c.zone}
+                      onChange={e=>setChantiers(p=>p.map(x=>x.id===c.id?{...x,zone:+e.target.value,zoneCorrigee:true}:x))}>
+                      {ZONES.map(z=><option key={z} value={z}>{z}</option>)}
+                    </select>
+                    {c.zoneCorrigee&&<span style={{fontSize:9,color:"#e67e22",fontWeight:700}}>modifiée</span>}
+                  </div>
+                )}
+                <div style={{display:"flex",gap:6,marginTop:8,flexWrap:"wrap"}}>
+                  {!c.archive&&<button style={CSS.btnDelSm} onClick={()=>archiverChantier(c)}>🗄 Retirer de la liste</button>}
+                  {c.archive&&<button style={{...CSS.btnDelSm,borderColor:"#27ae60",color:"#27ae60"}} onClick={()=>restaurerChantier(c)}>↩ Remettre</button>}
+                  {c.archive&&<button style={CSS.btnDelSm} onClick={()=>supprimerDefinitif(c)}>🗑 Supprimer définitivement</button>}
                 </div>
-                <button style={{...CSS.btnDelSm,marginTop:6}} onClick={()=>setChantiers(p=>p.filter(x=>x.id!==c.id))}>Supprimer</button>
               </div>
             ))}
           </div>
         </div>
-      )}
+        );
+      })()}
 
       {/* ══ SALARIÉS ══ */}
       {vue==="salaries"&&(
@@ -1332,6 +1525,141 @@ export default function App() {
 }
 
 // ─── Sous-composants ──────────────────────────────────────────────────────────
+// ─── Carte des zones (Leaflet + OpenStreetMap, chargés à la demande) ─────────
+function chargerLeaflet(){
+  if(window.L) return Promise.resolve(window.L);
+  if(window.__leafletP) return window.__leafletP;
+  window.__leafletP=new Promise((ok,ko)=>{
+    const css=document.createElement("link");css.rel="stylesheet";
+    css.href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css";document.head.appendChild(css);
+    const js=document.createElement("script");js.src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js";
+    js.onload=()=>ok(window.L);
+    js.onerror=()=>{window.__leafletP=null;ko(new Error("leaflet"));};
+    document.head.appendChild(js);
+  });
+  return window.__leafletP;
+}
+function CarteZones({depot,chantiers,onDepot,onTrouverDepot,depotRegle,onRecalculer}){
+  const box=useRef(null), mapRef=useRef(null), grpRef=useRef(null);
+  const depotRef=useRef(depot), modeRef=useRef(false);
+  const [erreur,setErreur]=useState(false);
+  const [modeDepot,setModeDepot]=useState(false);
+  const [pret,setPret]=useState(false);
+  depotRef.current=depot; modeRef.current=modeDepot;
+
+  useEffect(()=>{
+    let annule=false;
+    chargerLeaflet().then(L=>{
+      if(annule||!box.current||mapRef.current)return;
+      const m=L.map(box.current).setView([depot.lat,depot.lng],9);
+      L.tileLayer("https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png",{maxZoom:19,attribution:"© OpenStreetMap"}).addTo(m);
+      grpRef.current=L.layerGroup().addTo(m);
+      m.on("click",e=>{
+        const pos={lat:e.latlng.lat,lng:e.latlng.lng};
+        if(modeRef.current){ onDepot(pos); setModeDepot(false); return; }
+        const km=distKm(depotRef.current,pos), z=zoneFromKm(km);
+        L.popup().setLatLng(e.latlng)
+          .setContent(`<b>${km.toFixed(1)} km</b> à vol d'oiseau du dépôt<br><span style="color:${zoneColor(z)};font-weight:700">Zone ${z}</span> (${zoneLabel(z)})`)
+          .openOn(m);
+      });
+      mapRef.current=m; setPret(true);
+    }).catch(()=>{ if(!annule) setErreur(true); });
+    return ()=>{ annule=true; if(mapRef.current){ mapRef.current.remove(); mapRef.current=null; } };
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  },[]);
+
+  // Dessin : cercles, étiquettes, dépôt, chantiers
+  useEffect(()=>{
+    const L=window.L, m=mapRef.current, g=grpRef.current;
+    if(!pret||!L||!m||!g)return;
+    g.clearLayers();
+    const c=[depot.lat,depot.lng];
+    [...ZONE_MAX_KM].reverse().forEach(km=>{
+      const z=ZONE_MAX_KM.indexOf(km)+1;
+      L.circle(c,{radius:km*1000,color:zoneColor(z),weight:2,opacity:.9,fillColor:zoneColor(z),fillOpacity:.05,interactive:false}).addTo(g);
+      L.marker([depot.lat+km/111.32,depot.lng],{interactive:false,icon:L.divIcon({className:"",iconSize:[60,16],iconAnchor:[30,8],
+        html:`<div style="background:#fff;border:1.5px solid ${zoneColor(z)};border-radius:8px;font:700 10px sans-serif;color:#333;text-align:center;white-space:nowrap">${km} km</div>`})}).addTo(g);
+    });
+    // Numéro de zone au milieu de chaque anneau (côté est)
+    ZONES.forEach(z=>{
+      const min=z===1?0:ZONE_MAX_KM[z-2], max=ZONE_MAX_KM[z-1]||min+15;
+      const mid=(min+max)/2, dLng=mid/(111.32*Math.cos(depot.lat*Math.PI/180));
+      L.marker([depot.lat,depot.lng+dLng],{interactive:false,icon:L.divIcon({className:"",iconSize:[30,18],iconAnchor:[15,9],
+        html:`<div style="background:${zoneColor(z)};color:#fff;border-radius:9px;font:800 10px sans-serif;text-align:center;line-height:18px">Z${z}</div>`})}).addTo(g);
+    });
+    // Chantiers positionnés
+    chantiers.filter(ch=>ch.lat&&ch.lng).forEach(ch=>{
+      L.circleMarker([ch.lat,ch.lng],{radius:6,color:"#1a3a5c",weight:2,fillColor:zoneColor(ch.zone),fillOpacity:1})
+        .bindTooltip(`<b>${ch.nom}</b> — Zone ${ch.zone}${ch.km!=null?` · ${ch.km} km`:""}`).addTo(g);
+    });
+    // Dépôt (déplaçable)
+    const dm=L.marker(c,{draggable:true,zIndexOffset:1000,icon:L.divIcon({className:"",iconSize:[30,30],iconAnchor:[15,28],
+      html:`<div style="font-size:24px;line-height:28px;text-align:center;filter:drop-shadow(0 1px 2px rgba(0,0,0,.5))">🏠</div>`})})
+      .bindTooltip("Dépôt HUBERT — 1 allée de la Batellerie<br><i>glissez-le pour corriger sa position</i>").addTo(g);
+    dm.on("dragend",e=>{const p=e.target.getLatLng();onDepot({lat:p.lat,lng:p.lng});});
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  },[pret,depot.lat,depot.lng,chantiers]);
+
+  const btn={padding:"6px 10px",borderRadius:6,border:"1.5px solid #1a3a5c",background:"#fff",color:"#1a3a5c",fontWeight:700,fontSize:11,cursor:"pointer"};
+  return(
+    <div>
+      {!depotRegle&&(
+        <div style={{background:"#fff7e6",border:"1px solid #f5b041",borderRadius:7,padding:"7px 10px",fontSize:11,color:"#7e5109",marginBottom:6}}>
+          ⚠ La position exacte du dépôt n'est pas encore confirmée. Vérifiez la maison 🏠 sur la carte : glissez-la sur le 1 allée de la Batellerie,
+          ou utilisez « Trouver l'adresse du dépôt ».
+        </div>
+      )}
+      <div style={{display:"flex",gap:6,flexWrap:"wrap",marginBottom:6}}>
+        <button style={btn} onClick={async()=>{
+          const g=await onTrouverDepot(); if(!g)return;
+          if(window.confirm(`Adresse trouvée :\n${g.adresseGeo}\n\nPlacer le dépôt à cet endroit ?`)){
+            onDepot(g); if(mapRef.current) mapRef.current.setView([g.lat,g.lng],15);
+          }}}>🔎 Trouver l'adresse du dépôt</button>
+        <button style={{...btn,...(modeDepot?{background:"#e67e22",borderColor:"#e67e22",color:"#fff"}:{})}}
+          onClick={()=>setModeDepot(v=>!v)}>{modeDepot?"👆 Cliquez sur la carte pour placer le dépôt…":"🏠 Placer le dépôt à la main"}</button>
+        <button style={btn} onClick={()=>mapRef.current&&mapRef.current.setView([depot.lat,depot.lng],16)}>🔍 Zoomer sur le dépôt</button>
+        <button style={btn} onClick={()=>mapRef.current&&mapRef.current.setView([depot.lat,depot.lng],8)}>🗺 Voir toutes les zones</button>
+        <button style={btn} onClick={onRecalculer}>🔄 Recalculer les zones des chantiers</button>
+      </div>
+      {erreur
+        ? <div style={{padding:20,textAlign:"center",color:"#c0392b",background:"#fdecea",borderRadius:8,fontSize:12}}>Carte indisponible (pas de connexion Internet ?)</div>
+        : <div ref={box} style={{height:460,borderRadius:8,overflow:"hidden",border:"1px solid #d5dde8",cursor:modeDepot?"crosshair":"grab"}}/>}
+      <div style={{display:"flex",gap:4,flexWrap:"wrap",marginTop:6}}>
+        {ZONES.map(z=>(
+          <span key={z} style={{fontSize:10,padding:"2px 7px",borderRadius:10,background:zoneColor(z),color:"#fff",fontWeight:700}}>
+            Z{z} : {zoneLabel(z)}
+          </span>
+        ))}
+      </div>
+      <div style={{fontSize:9,color:"#aaa",marginTop:4}}>Dépôt : {depot.lat.toFixed(5)}, {depot.lng.toFixed(5)}</div>
+    </div>
+  );
+}
+
+// Camionnette utilitaire de l'entreprise (vue de côté, aux couleurs HUBERT)
+function Camionnette({taille=36}){
+  return(
+    <svg width={taille} height={taille*0.6} viewBox="0 0 60 36" aria-label="Véhicule de l'entreprise" style={{display:"block"}}>
+      {/* caisse */}
+      <path d="M3 8 Q3 5 6 5 H38 V28 H3 Z" fill="#ffffff" stroke="#1a3a5c" strokeWidth="1.6"/>
+      {/* cabine */}
+      <path d="M38 9 H47 Q50 9 52 12 L57 19 Q58 20.5 58 22 V28 H38 Z" fill="#ffffff" stroke="#1a3a5c" strokeWidth="1.6"/>
+      {/* vitre */}
+      <path d="M41 12 H47 Q48.5 12 49.5 13.5 L53 19 H41 Z" fill="#aed6f1" stroke="#1a3a5c" strokeWidth="1"/>
+      {/* bande et logo */}
+      <rect x="4" y="16" width="33.5" height="6" fill="#1a5276"/>
+      <text x="20.5" y="13.3" textAnchor="middle" fontFamily="Arial,sans-serif" fontWeight="900" fontSize="7.2" fill="#1a3a5c">HUBERT</text>
+      <rect x="38.6" y="16" width="19" height="2.2" fill="#1a5276"/>
+      {/* phare + poignée */}
+      <rect x="55.5" y="22.5" width="2.5" height="2" rx="0.6" fill="#f4d03f"/>
+      <rect x="43" y="20" width="3.5" height="1" rx="0.5" fill="#1a3a5c"/>
+      {/* roues */}
+      <circle cx="13" cy="28.5" r="5" fill="#2c3e50"/><circle cx="13" cy="28.5" r="2" fill="#bdc3c7"/>
+      <circle cx="48" cy="28.5" r="5" fill="#2c3e50"/><circle cx="48" cy="28.5" r="2" fill="#bdc3c7"/>
+    </svg>
+  );
+}
+
 function Pill({l,v,c,dim}){
   return(
     <div style={{border:`2px solid ${c}`,borderRadius:6,padding:"2px 8px",textAlign:"center",opacity:dim?0.3:1}}>
