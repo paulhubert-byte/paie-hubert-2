@@ -245,7 +245,15 @@ function fmtAbs(ab){
 async function genererExcel(moisIdx, annee, semaines, salaries, chantiers, extras) {
   const XLSX = await import("https://cdn.sheetjs.com/xlsx-0.20.1/package/xlsx.mjs");
   const wb   = XLSX.utils.book_new();
-  const moisNom = MOIS[moisIdx-1];
+  // N° de série Excel d'une date (époque 1899-12-30)
+  const toSerial = d => Math.floor((Date.UTC(d.getFullYear(),d.getMonth(),d.getDate())-Date.UTC(1899,11,30))/86400000);
+  // Absence pour l'Excel : motif « Férié », date unique = vraie date Excel
+  const fmtAbsX = ab => {
+    const debut=fmtDateFR(ab.dateDebut), fin=fmtDateFR(ab.dateFin);
+    return { heures:ab.heures,
+             motif: ab.motif==="Jour férié" ? "Férié" : ab.motif,
+             dates: debut===fin ? toSerial(new Date(ab.dateDebut+"T12:00:00")) : `du ${debut} au ${fin}` };
+  };
   const semMois = semaines.filter(s=>
     s.annee===annee&&
     (s.mois===moisIdx ||
@@ -271,10 +279,10 @@ async function genererExcel(moisIdx, annee, semaines, salaries, chantiers, extra
   const merges = [];
   const addM = (r,c,re,ce) => merges.push({s:{r,c},e:{r:re,c:ce}});
 
-  // ── Ligne 1 : titre
+  // ── Ligne 1 : titre + période (vraie date, format mm-yy)
   const r1=Array(NC).fill(null);
   r1[0]="Entreprise HUBERT PEINTURE";
-  r1[10]=`${moisNom}-${String(annee).slice(2)}`;
+  r1[10]=toSerial(new Date(annee,moisIdx-1,1));
   aoa.push(r1);
 
   // ── Ligne 2 vide
@@ -284,33 +292,33 @@ async function genererExcel(moisIdx, annee, semaines, salaries, chantiers, extra
   const r3=Array(NC).fill(null);
   r3[0]="SALARIE"; r3[2]="Abattement";
   r3[3]="TEMPS DE TRAVAIL"; r3[6]="ABSENCES"; r3[9]="PRIME";
-  r3[11]="Paniers\nrepas"; r3[12]="TRAJET"; r3[22]="TRANSPORT";
+  r3[11]="Paniers repas"; r3[12]="TRAJET"; r3[22]="TRANSPORT";
   r3[32]="Acompte"; r3[33]="Saisie"; r3[34]="Observations";
   aoa.push(r3);
 
   // ── Ligne 4 : sous-en-têtes
   const r4=Array(NC).fill(null);
   r4[1]="Coef."; r4[3]="H"; r4[4]="HS 25 %"; r4[5]="HS 50 %";
-  r4[6]="nombre\nheures"; r4[7]="motif"; r4[8]="dates";
+  r4[6]="nombre heures"; r4[7]="motif"; r4[8]="dates";
   r4[9]="Montant"; r4[10]="Libellé";
   for(let i=0;i<10;i++){r4[12+i]="Zone"; r4[22+i]="Zone";}
   aoa.push(r4);
 
   // ── Ligne 5 : taux H + numéros zones
   const r5=Array(NC).fill(null);
-  r5[1]="Taux H"; r5[11]="Qté";
+  r5[0]="contrat "; r5[1]="Taux H"; r5[11]="Qté";
   for(let i=0;i<10;i++){r5[12+i]=i+1; r5[22+i]=i+1;}
   aoa.push(r5);
 
   // Merges en-têtes
-  addM(0,0,0,9); addM(0,10,0,11);       // titre + mois
-  addM(2,0,4,1);                          // SALARIE A3:B5
+  addM(0,10,0,11);                        // période K1:L1
+  addM(0,34,1,34);                        // AI1:AI2
   addM(2,2,4,2);                          // Abattement C3:C5
   addM(2,3,2,5);                          // TEMPS DE TRAVAIL D3:F3
   addM(2,6,2,8);                          // ABSENCES G3:I3
   addM(2,9,2,10);                         // PRIME J3:K3
   addM(2,11,3,11);                        // Paniers L3:L4
-  addM(2,12,2,21);                        // TRAJET M3:V3
+  addM(2,12,2,18);                        // TRAJET M3:S3
   addM(2,22,2,31);                        // TRANSPORT W3:AF3
   addM(2,32,4,32); addM(2,33,4,33); addM(2,34,4,34); // Acompte/Saisie/Obs
   addM(3,3,4,3); addM(3,4,4,4); addM(3,5,4,5);
@@ -335,26 +343,25 @@ async function genererExcel(moisIdx, annee, semaines, salaries, chantiers, extra
     // ── LIGNE NOM
     const rowNom = Array(NC).fill(null);
     rowNom[0] = sal.nom;
-    rowNom[1] = sal.coef!=="Cadre" ? sal.coef : null;
+    rowNom[1] = sal.coef ?? null;
     rowNom[2] = sal.abattement ? "OUI" : null;
-    if(absEntries.length>0){
-      const ab=fmtAbs(absEntries[0]);
-      rowNom[6]=ab.heures||null; rowNom[7]=ab.motif; rowNom[8]=ab.dates;
-    }
-    if(c.primes.length>0){
-      rowNom[9]=parseFloat(c.primes[0].montant)||null;
-      rowNom[10]=c.primes[0].libelle||null;
-    }
     aoa.push(rowNom);
 
     // ── LIGNE DONNÉES
     const rowData = Array(NC).fill(null);
     rowData[0] = sal.contrat;
     rowData[1] = tauxH;
-    if(!c.isForfait) rowData[3] = c.H;
-    else rowData[3] = sal.hMensuel||H_MOIS;
+    rowData[3] = c.isForfait ? null : c.H;
     rowData[4] = c.hs25||null;
     rowData[5] = c.hs50||null;
+    if(absEntries.length>0){
+      const ab=fmtAbsX(absEntries[0]);
+      rowData[6]=ab.heures||null; rowData[7]=ab.motif; rowData[8]=ab.dates;
+    }
+    if(c.primes.length>0){
+      rowData[9]=parseFloat(c.primes[0].montant)||null;
+      rowData[10]=c.primes[0].libelle||null;
+    }
     if(!c.isForfait) rowData[11] = c.paniers||null;
     for(let i=0;i<10;i++){
       rowData[12+i] = c.trajet[i+1]||null;
@@ -372,7 +379,7 @@ async function genererExcel(moisIdx, annee, semaines, salaries, chantiers, extra
     for(let i=0;i<nbSuppl;i++){
       const rowX = Array(NC).fill(null);
       if(i+1<absEntries.length){
-        const ab=fmtAbs(absEntries[i+1]);
+        const ab=fmtAbsX(absEntries[i+1]);
         rowX[6]=ab.heures||null; rowX[7]=ab.motif; rowX[8]=ab.dates;
       }
       if(i+1<c.primes.length){
@@ -385,16 +392,10 @@ async function genererExcel(moisIdx, annee, semaines, salaries, chantiers, extra
     // ── LIGNE VIDE de séparation
     aoa.push(Array(NC).fill(null));
 
-    // ── Merges pour ce salarié (sans inclure la ligne vide)
+    // ── Merge pour ce salarié : uniquement la colonne Abattement (C)
     const rNom  = dataRow;
     const rFin  = dataRow+totalLignes-1;
-    const colsFixes=[0,1,2,3,4,5,11,
-      ...Array(10).fill(0).map((_,i)=>12+i),
-      ...Array(10).fill(0).map((_,i)=>22+i),
-      32,33,34];
-    colsFixes.forEach(col=>{
-      if(rFin>rNom) addM(rNom,col,rFin,col);
-    });
+    if(rFin>rNom) addM(rNom,2,rFin,2);
 
     // Marquer les lignes d'absence pour couleur rouge
     // On stocke les indices pour appliquer les styles après
@@ -413,6 +414,14 @@ async function genererExcel(moisIdx, annee, semaines, salaries, chantiers, extra
 
   const ws = XLSX.utils.aoa_to_sheet(aoa);
 
+  // ── Formats de date : K1 en mm-yy, colonne « dates » (I) en mm-dd-yy
+  const k1 = XLSX.utils.encode_cell({r:0,c:10});
+  if(ws[k1]) ws[k1].z = "mm-yy";
+  for(let r=0;r<aoa.length;r++){
+    const cell = ws[XLSX.utils.encode_cell({r:r,c:8})];
+    if(cell && cell.t==="n") cell.z = "mm-dd-yy";
+  }
+
   // ── Appliquer couleur rouge sur cellules d'absence
   // SheetJS free ne supporte pas les styles, on skip la couleur
   ws["!merges"] = merges;
@@ -425,8 +434,8 @@ async function genererExcel(moisIdx, annee, semaines, salaries, chantiers, extra
     {wch:12.9},{wch:9.0},{wch:34.9}
   ];
 
-  XLSX.utils.book_append_sheet(wb, ws, moisNom);
-  XLSX.writeFile(wb, `Saisie_EV_${moisNom}_${annee}.xlsx`);
+  XLSX.utils.book_append_sheet(wb, ws, "01");
+  XLSX.writeFile(wb, `Saisie EV ${String(moisIdx).padStart(2,"0")}-${annee}.xlsx`);
 }
 
 
@@ -1238,6 +1247,11 @@ export default function App() {
         <div style={CSS.body}>
           <div style={CSS.recapBar} className="no-print">
             <div style={CSS.bigTitle}>Récapitulatif — {MOIS[mois-1]} {annee}</div>
+            <div style={{display:"flex",gap:8}}>
+            <button style={CSS.btnExp}
+              onClick={()=>genererExcel(mois,annee,semaines,salaries,chantiers,extras)}>
+              📊 Excel « Saisie EV »
+            </button>
             <button style={{...CSS.btnExp,background:"#1a3a5c"}}
               onClick={()=>{
                 alert("⚠️ Dans la boîte d'impression :\n• Choisir « Paysage »\n• Cocher « Graphiques d'arrière-plan » (ou « Arrière-plans ») pour imprimer en couleur\n• Format A3 si disponible, sinon A4");
@@ -1245,6 +1259,7 @@ export default function App() {
               }}>
               🖨️ Imprimer / PDF
             </button>
+            </div>
           </div>
           {/* En-tête visible uniquement à l'impression */}
           <div className="print-only" style={{display:"none"}}>
