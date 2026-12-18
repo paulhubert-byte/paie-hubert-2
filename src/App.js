@@ -627,6 +627,13 @@ async function genererExcel(moisIdx, annee, semaines, salaries, chantiers, extra
     }
   }
 
+  // Cadre medium (gras) autour de chaque bloc salarié : de la ligne nom à la ligne vide incluse, A..AI
+  for(const b of blocs){
+    const rEnd = b.rFin+1;
+    for(let c=0;c<NC;c++){ addB(b.rNom,c,{top:MED}); addB(rEnd,c,{bottom:MED}); }
+    for(let r=b.rNom;r<=rEnd;r++){ addB(r,0,{left:MED}); addB(r,NC-1,{right:MED}); }
+  }
+
   // Hauteurs de lignes du modèle : ligne 1 = 33.75, lignes 2, 3, 5 et lignes de séparation = 16.5
   const rowH = { 0:33.75, 1:16.5, 2:16.5, 4:16.5 };
   for(const b of blocs) rowH[b.rFin+1]=16.5;
@@ -634,7 +641,7 @@ async function genererExcel(moisIdx, annee, semaines, salaries, chantiers, extra
   // Largeurs de colonnes exactes du modèle
   const colW = [
     24.28515625, 9.28515625, 5, 8.42578125, 9.28515625, 9.140625,
-    10.85546875, 16.140625, 20.85546875, 12.42578125, 19.7109375, 11.7109375,
+    10.85546875, 16.140625, 37, 12.42578125, 19.7109375, 11.7109375,
     ...Array(20).fill(6.7109375),
     12.85546875, null, 34.85546875
   ];
