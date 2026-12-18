@@ -327,6 +327,7 @@ async function genererExcel(moisIdx, annee, semaines, salaries, chantiers, extra
 
   // ── Données salariés
   let dataRow = 5; // index 0-based dans aoa
+  const blocs = []; // {rNom, rFin} par salarié, pour la mise en forme
 
   salaries.filter(s=>salActifMois(s,moisIdx,annee)).forEach(sal=>{
     const c  = calcMois(semMois, sal.id, moisIdx, annee, salaries);
@@ -396,42 +397,91 @@ async function genererExcel(moisIdx, annee, semaines, salaries, chantiers, extra
     const rNom  = dataRow;
     const rFin  = dataRow+totalLignes-1;
     if(rFin>rNom) addM(rNom,2,rFin,2);
-
-    // Marquer les lignes d'absence pour couleur rouge
-    // On stocke les indices pour appliquer les styles après
-    for(let i=0;i<totalLignes;i++){
-      const r=rNom+i;
-      const hasAbs = i===0 ? absEntries.length>0 : (i-1)<absEntries.length-1;
-      if(hasAbs){
-        // Stocker pour style rouge — SheetJS lite ne supporte pas les styles
-        // On met le texte en rouge via le format conditionnel pas disponible
-        // Solution : on laisse tel quel, les absences sont visibles par leur contenu
-      }
-    }
+    blocs.push({ rNom, rFin });
 
     dataRow += totalLignes + 1; // +1 pour la ligne vide
   });
 
   const ws = XLSX.utils.aoa_to_sheet(aoa);
-
-  // ── Formats de date : K1 en mm-yy, colonne « dates » (I) en mm-dd-yy
-  const k1 = XLSX.utils.encode_cell({r:0,c:10});
-  if(ws[k1]) ws[k1].z = "mm-yy";
-  for(let r=0;r<aoa.length;r++){
-    const cell = ws[XLSX.utils.encode_cell({r:r,c:8})];
-    if(cell && cell.t==="n") cell.z = "mm-dd-yy";
-  }
-
-  // ── Appliquer couleur rouge sur cellules d'absence
-  // SheetJS free ne supporte pas les styles, on skip la couleur
   ws["!merges"] = merges;
 
+  // ── Mise en forme fidèle au modèle « Saisie EV » ──
+  const YEL  = { patternType:"solid", fgColor:{ rgb:"FFFFFFCC" } };
+  const F = {
+    title:{ bold:true, sz:26, name:"Calibri" },
+    hdr:  { bold:true, sz:12, name:"Calibri" },
+    hdr9: { sz:9,  name:"Calibri" },
+    hdr11:{ sz:11, name:"Calibri" },
+    reg:  { sz:12, name:"Calibri" },
+    reg10:{ sz:10, name:"Calibri" },
+    nom:  { bold:true, sz:12, name:"Calibri", color:{ rgb:"FF000000" } },
+    coef: { bold:true, sz:10, name:"Calibri" },
+    red:  { sz:12, name:"Calibri", color:{ rgb:"FFFF0000" } },
+    red11:{ sz:11, name:"Calibri", color:{ rgb:"FFFF0000" } },
+  };
+  const AL_C = { horizontal:"center", vertical:"center" };
+  const AL_CW= { horizontal:"center", vertical:"center", wrapText:true };
+  const AL_L = { horizontal:"left",   vertical:"center" };
+  const MED  = { style:"medium", color:{ rgb:"FF000000" } };
+  const THIN = { style:"thin",   color:{ rgb:"FF000000" } };
+  const EUR  = '#,##0 "€";[Red]\\-#,##0 "€"';
+  const cell = (r,c) => { const a=XLSX.utils.encode_cell({r,c}); if(!ws[a]) ws[a]={t:"z"}; return ws[a]; };
+  const setS = (r,c,s) => { cell(r,c).s = s; };
+  const addB = (r,c,b) => { const a=cell(r,c); a.s=a.s||{}; a.s.border=Object.assign({},a.s.border,b); };
+
+  // Ligne 1 : titre + période (K1 jaune, centré, format mm-yy)
+  setS(0,0,{ font:F.title });
+  const k1=cell(0,10); k1.s={ font:F.reg, fill:YEL, alignment:{horizontal:"center"} }; k1.z="mm-yy";
+
+  // En-têtes : lignes 3 à 5 (index 2 à 4)
+  for(let c=0;c<NC;c++){
+    for(let r=2;r<=4;r++){
+      let f=F.hdr, al=AL_C;
+      if(r===2 && c===2) f=F.hdr9;                       // Abattement
+      if(r===2 && c===32) f=F.hdr11;                     // Acompte
+      if(r===2 && (c===33||c===34)) f=F.reg;              // Saisie / Observations
+      if(r===2 && c===11) al=AL_CW;                       // Paniers repas
+      if(r===3 && c===1){ f=F.reg10; al=AL_CW; }         // Coef.
+      if(r===3 && c>=3 && c<=10) al=AL_CW;               // H, HS, heures, motif, dates, Montant, Libellé
+      if(r===4 && c===1){ f=F.reg10; al=AL_CW; }         // Taux H
+      if(r===4 && c>=12 && c<=31) al=AL_CW;              // Zone / numéros
+      setS(r,c,{ font:f, alignment:al, border:{ left:THIN, right:THIN, top:THIN, bottom:THIN } });
+    }
+  }
+  // Contour medium du bloc d'en-tête + séparateurs de groupes (D, G, J, L, M, W, AG)
+  const SEPS=[3,7,10,12,13,23,33];
+  for(let c=0;c<NC;c++){ addB(2,c,{top:MED}); addB(4,c,{bottom:MED}); if(SEPS.includes(c)) for(let r=2;r<=4;r++) addB(r,c,{left:MED}); }
+  for(let r=2;r<=4;r++){ addB(r,0,{left:MED}); addB(r,NC-1,{right:MED}); }
+
+  // Données : remplissage jaune + bordures, de la 1re ligne salarié à la fin
+  const nomRows = new Set(blocs.map(b=>b.rNom));
+  for(let r=5;r<aoa.length;r++){
+    for(let c=0;c<NC;c++){
+      let f=F.reg, al=AL_C;
+      if(c===0){ f = nomRows.has(r) ? F.nom : F.reg; al = nomRows.has(r) ? AL_C : AL_L; }
+      else if(c===1){ f = nomRows.has(r) ? F.coef : F.reg10; }
+      else if(c>=6 && c<=8){ f=F.red; if(c===6) al=AL_C; if(c===8) al=AL_L; }
+      else if(c===32){ f=F.red; }
+      else if(c===33){ f=F.red11; }
+      const a=cell(r,c);
+      a.s={ font:f, fill:YEL, alignment:al, border:{ left:THIN, right:THIN, top:THIN, bottom:THIN } };
+      if(c===9) a.z=EUR;                                   // Montant prime en €
+      if(c===8 && a.t==="n") a.z="mm-dd-yy";               // date d'absence
+    }
+    addB(r,0,{left:MED}); addB(r,NC-1,{right:MED});
+    for(const c of SEPS) addB(r,c,{left:MED});
+  }
+
+  // Hauteurs de lignes du modèle : ligne 1 = 33.75, lignes 2, 3 et 5 = 16.5
+  ws["!rows"] = [];
+  ws["!rows"][0]={hpt:33.75}; ws["!rows"][1]={hpt:16.5}; ws["!rows"][2]={hpt:16.5}; ws["!rows"][4]={hpt:16.5};
+
+  // Largeurs de colonnes exactes du modèle
   ws["!cols"] = [
-    {wch:21.9},{wch:9.3},{wch:4.5},{wch:8.4},{wch:9.3},{wch:9.1},
-    {wch:10.9},{wch:16.1},{wch:20.9},{wch:12.4},{wch:19.7},{wch:11.7},
-    ...Array(10).fill({wch:6.7}),
-    ...Array(10).fill({wch:6.7}),
-    {wch:12.9},{wch:9.0},{wch:34.9}
+    {wch:24.28515625},{wch:9.28515625},{wch:5},{wch:8.42578125},{wch:9.28515625},{wch:9.140625},
+    {wch:10.85546875},{wch:16.140625},{wch:20.85546875},{wch:12.42578125},{wch:19.7109375},{wch:11.7109375},
+    ...Array(20).fill({wch:6.7109375}),
+    {wch:12.85546875},{},{wch:34.85546875}
   ];
 
   XLSX.utils.book_append_sheet(wb, ws, "01");
