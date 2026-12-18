@@ -433,6 +433,11 @@ async function genererExcel(moisIdx, annee, semaines, salaries, chantiers, extra
   setS(0,0,{ font:F.title });
   const k1=cell(0,10); k1.s={ font:F.reg, fill:YEL, alignment:{horizontal:"center"} }; k1.z="mm-yy";
 
+  // Bordures fidèles au modèle : [gauche, droite] par colonne ('M' medium, 'T' thin, '-' rien), couleur auto (noir)
+  const B_HDR= [["M","M"],["M","M"],["M","M"],["M","T"],["T","T"],["T","M"],["M","T"],["T","T"],["T","M"],["M","-"],["-","M"],["M","M"],["M","T"],["T","T"],["T","T"],["T","T"],["T","T"],["T","T"],["T","T"],["T","-"],["T","T"],["T","M"],["M","T"],["T","T"],["T","T"],["T","T"],["T","T"],["T","T"],["T","T"],["T","T"],["T","T"],["T","T"],["T","M"],["M","M"],["M","M"],["M","M"]];
+  const B_DATA=[["-","-"],["M","M"],["M","M"],["M","T"],["T","T"],["T","M"],["M","T"],["T","T"],["T","M"],["T","T"],["T","-"],["M","M"],["M","T"],["T","T"],["T","T"],["T","T"],["-","T"],["T","-"],["T","T"],["T","-"],["T","-"],["T","-"],["M","T"],["T","T"],["T","T"],["T","T"],["T","T"],["T","T"],["T","T"],["T","T"],["T","T"],["T","T"],["T","M"],["-","M"],["T","-"],["M","M"]];
+  const bside = v => v==="M"?MED:v==="T"?THIN:undefined;
+
   // En-têtes : lignes 3 à 5 (index 2 à 4)
   for(let c=0;c<NC;c++){
     for(let r=2;r<=4;r++){
@@ -445,13 +450,10 @@ async function genererExcel(moisIdx, annee, semaines, salaries, chantiers, extra
       if(r===3 && c>=3 && c<=10) al=AL_CW;               // H, HS, heures, motif, dates, Montant, Libellé
       if(r===4 && c===1){ f=F.reg10; al=AL_CW; }         // Taux H
       if(r===4 && c>=12 && c<=31) al=AL_CW;              // Zone / numéros
-      setS(r,c,{ font:f, alignment:al, border:{ left:THIN, right:THIN, top:THIN, bottom:THIN } });
+      const [l,rr]=B_HDR[c];
+      setS(r,c,{ font:f, alignment:al, border:{ left:bside(l), right:bside(rr), top:r===2?MED:THIN, bottom:r===4?MED:THIN } });
     }
   }
-  // Contour medium du bloc d'en-tête + séparateurs de groupes (D, G, J, L, M, W, AG)
-  const SEPS=[3,7,10,12,13,23,33];
-  for(let c=0;c<NC;c++){ addB(2,c,{top:MED}); addB(4,c,{bottom:MED}); if(SEPS.includes(c)) for(let r=2;r<=4;r++) addB(r,c,{left:MED}); }
-  for(let r=2;r<=4;r++){ addB(r,0,{left:MED}); addB(r,NC-1,{right:MED}); }
 
   // Données : remplissage jaune + bordures, de la 1re ligne salarié à la fin
   const nomRows = new Set(blocs.map(b=>b.rNom));
@@ -463,14 +465,15 @@ async function genererExcel(moisIdx, annee, semaines, salaries, chantiers, extra
       else if(c>=6 && c<=8){ f=F.red; if(c===6) al=AL_C; if(c===8) al=AL_L; }
       else if(c===32){ f=F.red; }
       else if(c===33){ f=F.red11; }
+      const [l,rr]=B_DATA[c];
       const a=cell(r,c);
-      a.s={ font:f, fill:YEL, alignment:al, border:{ left:THIN, right:THIN, top:THIN, bottom:THIN } };
+      a.s={ font:f, fill:YEL, alignment:al, border:{ left:bside(l), right:bside(rr), top:THIN, bottom:THIN } };
       if(c===9) a.z=EUR;                                   // Montant prime en €
       if(c===8 && a.t==="n") a.z="mm-dd-yy";               // date d'absence
     }
-    addB(r,0,{left:MED}); addB(r,NC-1,{right:MED});
-    for(const c of SEPS) addB(r,c,{left:MED});
   }
+  // Séparateurs medium horizontaux de la colonne Abattement (C) à chaque bloc salarié
+  for(const b of blocs){ addB(b.rNom,2,{top:MED}); addB(b.rFin+1,2,{bottom:MED}); }
 
   // Hauteurs de lignes du modèle : ligne 1 = 33.75, lignes 2, 3 et 5 = 16.5
   ws["!rows"] = [];
